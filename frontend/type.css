@@ -1,0 +1,12 @@
+@font-face {
+  font-family: Lab;
+  src: url('inter-regular.woff') format('woff');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: Lab;
+  src: url('inter-bold.woff') format('woff');
+  font-weight: 700;
+  font-display: swap;
+}

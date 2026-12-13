@@ -1,0 +1,14 @@
+# MAEST Head Lab 0.7.0
+
+Start with [README.md](README.md). For changes follow [AGENTS.md](AGENTS.md). [Test record](docs/verification.md) and [model contract](docs/contract.md) describe the verified paths.
+
+## Ready for local validation
+
+Open `MAEST Head Lab.exe` on Windows. The native window hosts the original interface in a private WebView2 profile. The Python worker communicates over pipes and uses the existing SQLite project. Existing v0.6 data can be copied into a new installation before start. The Windows CPU release has its own Python runtime. The official weights are fetched by a separate command. No production database, recordings, secrets or trained head are included.
+
+## Local Windows verification
+
+The embedded Windows CPU runtime passed diagnostics, the offline suite without fitting, the desktop form tests and separate Chromium checks with temporary SQLite projects. A verified local copy of the official checkpoint is in `data/models` on this installation. The build script excludes `data` from archives. See [verification](docs/verification.md) for the signals and limits of these checks.
+
+User recordings, physical audio output, CUDA and trained classifier quality remain untested. Run training only after approval and suitable coverage.
+

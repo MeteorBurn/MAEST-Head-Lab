@@ -1,0 +1,23 @@
+data/
+*.sqlite*
+*.ckpt
+*.pt
+*.safetensors
+*.npy
+*.npz
+*.wav
+*.flac
+*.mp3
+*.aiff
+*.ogg
+runtime/
+win-x64/
+/MAEST Head Lab.exe
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.zip
+*.log

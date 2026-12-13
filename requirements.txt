@@ -1,0 +1,14 @@
+# Python 3.12 x64. Windows and Linux CPU build.
+--extra-index-url https://download.pytorch.org/whl/cpu
+fastapi==0.141.1
+starlette==1.10.0
+pydantic==2.14.4
+uvicorn==0.52.1
+numpy==2.3.5
+soundfile==0.14.0
+scipy==1.17.0
+scikit-learn==1.8.0
+safetensors==0.8.0
+torch==2.8.0+cpu
+torchaudio==2.8.0+cpu
+maest-infer==0.2.0
