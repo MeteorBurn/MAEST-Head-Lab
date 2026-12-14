@@ -261,7 +261,7 @@ function comparePanel() {
             'Достигли порога',
             custom
               .filter((a) => a.positive)
-              .map((a) => kv(esc(a.label), pct(a.score)))
+              .map((a) => kv(esc(a.label), genrePct(a.score)))
               .join('') || '<p class="sub">Нет подходящих жанров.</p>',
           )
         : '') +

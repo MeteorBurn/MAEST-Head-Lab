@@ -2,6 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MAEST Head Lab</title><link rel="stylesheet" href="/ui/type.css"><link rel="stylesheet" href="/ui/ui.css">
+<link rel="stylesheet" href="/ui/help.css">
 <link rel="icon" href="data:,"></head>
 <body><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden"><defs><symbol id="ic-AudioLines" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
 <symbol id="ic-AudioWaveform" viewBox="0 0 24 24"><path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/></symbol>
@@ -112,11 +113,12 @@
 <symbol id="ic-ListFilterPlus" viewBox="0 0 24 24"><path d="M12 5H2"/><path d="M6 12h12"/><path d="M9 19h6"/><path d="M16 5h6"/><path d="M19 8V2"/></symbol>
 </defs></svg>
 
-<div id="root"><p class="empty">Запустите START.cmd и откройте локальное приложение.</p></div>
+<div id="root" tabindex="-1"><p class="empty">Запустите START.cmd и откройте локальное приложение.</p></div>
 <div id="overlay"></div><div id="hint" role="status" aria-live="polite"></div>
+<dialog id="helpDialog" aria-labelledby="helpTitle"></dialog>
 <div id="failure" role="alert" hidden></div>
 <input type="file" accept=".wav,.aif,.aiff,.flac,.mp3,.ogg" multiple id="files" hidden>
 <input type="file" id="headUpload" accept=".zip" hidden>
 <audio id="player" preload="metadata"></audio>
-<script src="/ui/view.js"></script><script src="/ui/reports.js"></script><script src="/ui/app.js"></script>
+<script src="/ui/view.js"></script><script src="/ui/reports.js"></script><script src="/ui/help.js"></script><script src="/ui/app.js"></script>
 </body></html>

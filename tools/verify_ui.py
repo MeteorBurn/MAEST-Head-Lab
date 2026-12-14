@@ -119,6 +119,74 @@ def verify(page, root, checkpoint):
         assert chooser.element.get_attribute("id") == "files"
         return chooser
 
+    def check_help():
+        narrow = page.viewport_size["width"] <= 1180
+        if narrow:
+            click("rail")
+        trigger = page.locator('.rail-footer .navbtn[data-act="help"]')
+        expect(page.locator('[data-act="help"]')).to_have_count(1)
+        expect(trigger).to_have_text("Справка")
+        expect(trigger.locator("svg")).to_be_visible()
+        expect(page.locator(".rail-footer .module")).to_be_in_viewport(ratio=1)
+        guide = page.get_by_role("dialog", name="Справка")
+        tabs = guide.get_by_role("tab")
+        panel = guide.get_by_role("tabpanel")
+        trigger.click()
+        expect(guide).to_be_visible()
+        page.keyboard.press("Escape")
+        page.keyboard.press("Space")
+        expect(guide).to_be_hidden()
+        if narrow:
+            expect(trigger).to_be_hidden()
+            click("rail")
+        trigger.press("Enter")
+        expect(guide).to_be_visible()
+        expect(tabs.first).to_be_focused()
+        expect(panel).to_contain_text("Dub Techno")
+        guide.get_by_role("button", name="У меня уже есть ZIP").click()
+        expect(panel).to_contain_text("Подключить ZIP")
+        guide.get_by_role("button", name="Далее").click()
+        expect(panel).to_contain_text("GET-MODEL.cmd")
+        guide.get_by_role("button", name="Назад").click()
+        expect(panel).to_contain_text("Скачать разметку")
+        for title in [
+            "С чего начать",
+            "Жанры и треки",
+            "Разметка",
+            "Группы",
+            "Обучение",
+            "Отчёт",
+            "Распознавание",
+            "Экспорт и копии",
+            "Частые вопросы",
+        ]:
+            tab = guide.get_by_role("tab", name=title, exact=True)
+            tab.click()
+            expect(tab).to_have_attribute("aria-selected", "true")
+            expect(panel).to_have_count(1)
+            expect(panel).to_have_attribute("id", tab.get_attribute("aria-controls"))
+            assert panel.evaluate("p => p.scrollWidth <= p.clientWidth + 1")
+        if not narrow:
+            original_size = page.viewport_size
+            panel.evaluate("p => p.scrollTop = 40")
+            for width in (761, 760, 390, 759, 761):
+                page.set_viewport_size({"width": width, "height": 600})
+                expect(guide.get_by_role("tablist")).to_have_attribute(
+                    "aria-orientation", "horizontal" if width <= 760 else "vertical"
+                )
+                expect(tabs.last).to_be_in_viewport(ratio=0.99)
+                expect(tabs.last).to_be_focused()
+                assert panel.evaluate("p => p.scrollTop") > 0
+            page.set_viewport_size(original_size)
+            page.wait_for_timeout(180)
+        page.keyboard.press("Home")
+        expect(tabs.first).to_be_focused()
+        page.keyboard.press("ArrowDown")
+        expect(tabs.nth(1)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(guide).to_be_hidden()
+        expect(button("rail") if narrow else trigger).to_be_focused()
+
     def layout(label):
         # Test document, scrollable panes and real interactive controls, allowing
         # the intended vertical scroll and truncated long metadata.
@@ -146,6 +214,13 @@ def verify(page, root, checkpoint):
             dialogs.append(chooser)
 
         page.on("filechooser", record_dialog)
+        check_help()
+        click("rail")
+        expect(button("help").locator("span")).to_be_hidden()
+        click("help")
+        expect(page.get_by_role("dialog", name="Справка")).to_be_visible()
+        page.keyboard.press("Escape")
+        click("rail")
         for selector in [".rail > .btn", ".start .btn", ".guide [data-act=import]"]:
             choose_audio(selector).set_files([])
             page.keyboard.press("Space")
@@ -179,6 +254,31 @@ def verify(page, root, checkpoint):
         page.fill("#memo", "Проверка <тега> & сохранения")
         saved()
         click("tab:0")
+        page.keyboard.press("F1")
+        expect(page.get_by_role("dialog", name="Справка")).to_be_visible()
+        page.keyboard.press("1")
+        page.keyboard.press("ArrowRight")
+        page.get_by_role("button", name="Закрыть справку").click()
+        expect(button("decide:0:unknown")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".player h2")).to_contain_text("Трек 0")
+        click("help")
+        page.keyboard.press("Escape")
+        page.keyboard.press("Space")
+        expect(page.locator("#player")).to_have_js_property("paused", False)
+        page.keyboard.press("Space")
+        expect(page.locator("#player")).to_have_js_property("paused", True)
+        click("decide:0:yes")
+        page.keyboard.press("Enter")
+        expect(page.locator(".player h2")).to_contain_text("Трек 1")
+        click("prev")
+        click("decide:0:no")
+        page.keyboard.press("Space")
+        expect(page.locator("#player")).to_have_js_property("paused", False)
+        click("play")
+        button("decide:0:unknown").focus()
+        page.keyboard.press("Enter")
+        expect(button("decide:0:unknown")).to_have_attribute("aria-pressed", "true")
+        print("PASS player and annotation hotkeys after pointer and keyboard input")
         for i in range(6):
             click("decide:0:" + ("no" if i % 2 else "yes"))
             click("decide:1:" + ("yes" if i % 2 else "no"))
@@ -197,6 +297,20 @@ def verify(page, root, checkpoint):
         click("group:0")
         expect(page.locator("#yesGroups")).to_have_text("3")
         page.fill("#rename", "RoMinimal")
+        rename = page.locator("#rename")
+        rename.evaluate("el => el.setSelectionRange(2, 5)")
+        page.set_viewport_size({"width": 1365, "height": 768})
+        page.wait_for_timeout(180)
+        expect(rename).to_have_value("RoMinimal")
+        expect(rename).to_be_focused()
+        assert rename.evaluate("el => [el.selectionStart, el.selectionEnd]") == [2, 5]
+        page.keyboard.press("F1")
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.wait_for_timeout(180)
+        page.keyboard.press("Escape")
+        expect(rename).to_have_value("RoMinimal")
+        expect(rename).to_be_focused()
+        assert page.request.get(url + "/api/state").json()["genres"][0] == "Минимал"
         click("rename")
         saved()
         click("train")
@@ -265,6 +379,13 @@ def verify(page, root, checkpoint):
         expect(picker.locator("option")).to_have_count(3)
         selected = picker.input_value()
         assert selected
+        boundary = page.evaluate("""() => {
+            const example = document.createElement('div');
+            example.innerHTML = scores([0.599, 0.60, 0.601], ['A', 'B', 'C'], [0.6, 0.6, 0.6]);
+            return [...example.querySelectorAll('.confidence .right')].map(el =>
+                [el.textContent, el.classList.contains('cyan')]);
+        }""")
+        assert boundary == [["60,1%", True], ["60,0%", True], ["59,9%", False]]
         if checkpoint:
             click("infer")
             expect(button("downloadScores")).to_be_visible(timeout=180000)
@@ -315,6 +436,8 @@ def verify(page, root, checkpoint):
                 click(section)
                 page.wait_for_timeout(150)
                 layout(section)
+            if width == 320:
+                check_help()
             print(f"PASS five screens {width}x{height}")
         page.set_viewport_size({"width": 1366, "height": 768})
         short = root / "Short - Pulse.wav"

@@ -367,7 +367,7 @@ async function prepareTrain() {
       distribution(readiness.counts) +
       kv('Устройство MAEST', esc(modelDevice)) +
       kv('Эпохи', epochCount) +
-      '<p>Не закрывайте окно сервера до завершения. Можно продолжать разметку в браузере.</p>',
+      '<p>Оставьте программу открытой до завершения обучения. Вы можете продолжать разметку.</p>',
     'confirmtrain',
     'Запустить обучение',
   );
@@ -511,10 +511,15 @@ function act(s) {
       changed(0);
       break;
     }
+    case 'help':
+      return openHelp();
+    case 'closeHelp':
+      return $('helpDialog').close();
     case 'shortcuts':
       return popup(
         'Горячие клавиши',
-        kv('Плеер', '<kbd>Пробел</kbd>') +
+        kv('Справка', '<kbd>F1</kbd>') +
+          kv('Плеер', '<kbd>Пробел</kbd>') +
           kv('Предыдущий и следующий трек', '<kbd>←</kbd> <kbd>→</kbd>') +
           kv('Сменить ответ по жанру', '<kbd>1–9</kbd>') +
           kv('Сохранить и дальше', '<kbd>Enter</kbd>') +
@@ -555,6 +560,8 @@ document.addEventListener('click', (e) => {
     b.blur();
     return $('files').click();
   }
+  // Mouse clicks leave Space and Enter to the player and annotation shortcuts.
+  if (e.detail && b && (b.dataset.act === 'help' || b.closest('#root.annotate, #root.analyze'))) b.blur();
   if (b) return act(b.dataset.act);
   const w = e.target.closest('#wave,#plot');
   if (!w) return;
@@ -625,6 +632,12 @@ window.addEventListener('beforeunload', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+  if (e.key === 'F1') {
+    e.preventDefault();
+    if (!e.repeat && !$('helpDialog').open && !$('overlay').firstChild) openHelp();
+    return;
+  }
+  if ($('helpDialog').open) return;
   const el = e.target,
     k = e.key,
     id = el.id;

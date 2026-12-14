@@ -17,6 +17,7 @@ class VerifyDesktop
     static readonly string Root = Directory.GetCurrentDirectory();
     static Form window;
     static CoreWebView2 core;
+    static Process browser;
     static string temp;
     static int result = 1;
     static bool restart;
@@ -45,7 +46,12 @@ class VerifyDesktop
             window.ClientSize = new System.Drawing.Size((int)(1366 * scale), (int)(768 * scale));
         }
         window.Shown += Test;
-        Application.Run(window);
+        using (window) Application.Run(window);
+        // The test profile stays locked until this window's WebView2 exits.
+        using (browser) {
+            if (browser != null && !browser.WaitForExit(15000))
+                throw new TimeoutException("WebView2 did not release the test profile");
+        }
         return result;
     }
 
@@ -132,6 +138,7 @@ class VerifyDesktop
             var view = (WebView2)window.Controls[0];
             for (int i = 0; i < 200 && view.CoreWebView2 == null; i++) await Task.Delay(100);
             core = view.CoreWebView2;
+            browser = Process.GetProcessById((int)core.BrowserProcessId);
             core.DownloadStarting += (s, e) => Console.WriteLine("Download " + Path.GetExtension(e.ResultFilePath));
             core.PermissionRequested += (s, e) => Console.WriteLine("Permission " + e.PermissionKind);
             await Wait("typeof loaded !== 'undefined' && loaded", 35);
@@ -139,6 +146,14 @@ class VerifyDesktop
             if (!core.Profile.IsInPrivateModeEnabled) throw new Exception("Expected private profile");
             if (!restart) {
                 await Capture("empty");
+                await Click("help");
+                await Wait("document.querySelector('#helpDialog[open] [role=tab][aria-selected=true]')");
+                await Capture("help");
+                await Js("document.querySelector('#helpDialog [role=tab]:last-child').click()");
+                await Wait("document.querySelector('#helpDialog [role=tabpanel]:not([hidden])').innerText.includes('GET-MODEL.cmd')");
+                await Click("closeHelp");
+                await Wait("!document.querySelector('#helpDialog').open");
+                Console.WriteLine("PASS desktop help and topic navigation");
                 await Click("addgenre");
                 await Js("document.querySelector('#newgenre').value='Звук'");
                 await Click("confirmgenre");
@@ -183,7 +198,9 @@ class VerifyDesktop
             window.Close();
         } catch (Exception error) {
             Console.Error.WriteLine(error);
-            Environment.Exit(1);
+            result = 1;
+            // Return to Main so the failed test also waits for its WebView2.
+            Application.ExitThread();
         }
     }
 }

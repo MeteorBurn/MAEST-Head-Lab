@@ -1,0 +1,246 @@
+body:has(#helpDialog[open]) {
+  overflow: hidden;
+}
+#helpDialog {
+  width: min(922px, 94vw);
+  height: min(790px, 91dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  color: var(--text);
+  background: var(--pane);
+  border: 1px solid #393b3c;
+  border-radius: 15px;
+  box-shadow: 0 20px 80px #0009;
+  overflow: hidden;
+}
+#helpDialog[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / 214px minmax(0, 1fr);
+}
+#helpDialog::backdrop {
+  background: #000a;
+}
+.help-heading {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+  gap: 10px;
+  padding: 13px 17px 13px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.help-heading h2 {
+  font-size: 18px;
+}
+.help-heading span {
+  color: var(--dim);
+  font-size: 13px;
+  margin-left: 5px;
+  padding-left: 15px;
+  border-left: 1px solid #414245;
+}
+.help-heading button {
+  margin-left: auto;
+}
+.help-tabs {
+  grid-row: 2 / 4;
+  padding: 16px 10px;
+  background: #121314;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.help-tabs button,
+.help-footer button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #c4c7ca;
+  padding: 0 12px;
+  min-height: 36px;
+  border-radius: 7px;
+}
+.help-tabs button {
+  width: 100%;
+  min-height: 42px;
+  margin-bottom: 3px;
+}
+.help-tabs button:hover,
+.help-footer button:hover:not(:disabled) {
+  color: var(--text);
+  background: #262829;
+}
+.help-tabs button[aria-selected='true'] {
+  background: #1c3337;
+  color: #98edf2;
+  font-weight: 600;
+}
+.help-page {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 28px 34px;
+  line-height: 1.6;
+  color: #c8cbce;
+  font-size: 15px;
+}
+.help-page:focus-visible {
+  outline-offset: -3px;
+}
+.help-page h3,
+.help-page h4,
+.help-page strong {
+  color: var(--text);
+}
+.help-page h3 {
+  font-size: 23px;
+  line-height: 1.25;
+  margin-bottom: 14px;
+}
+.help-page h4 {
+  font-size: 16px;
+  line-height: 1.35;
+  margin: 20px 0 6px;
+}
+.help-page p + p {
+  margin-top: 10px;
+}
+.help-page code {
+  color: #c7eff2;
+  font-size: 0.94em;
+}
+.help-steps {
+  padding-left: 22px;
+  margin: 16px 0;
+}
+.help-steps li {
+  padding-left: 6px;
+}
+.help-steps li + li {
+  margin-top: 11px;
+}
+.help-steps li::marker {
+  color: var(--cyan);
+  font-weight: 700;
+}
+.help-note,
+.help-example {
+  padding: 13px 16px;
+  border-radius: 9px;
+  background: #192528;
+  border: 1px solid #2e4144;
+  margin-top: 17px;
+  font-size: 14px;
+}
+.help-example {
+  margin-bottom: 16px;
+}
+.help-example h4 {
+  color: #9ce3e9;
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.help-page dl {
+  margin: 12px 0;
+}
+.help-page dl > div {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid #ffffff18;
+}
+.help-page dd {
+  margin: 0;
+}
+.help-example dd {
+  color: var(--text);
+  margin-left: auto;
+}
+.help-answers dt {
+  flex: 0 0 48px;
+  padding: 2px 0;
+  text-align: center;
+  font-size: 14px;
+  border-radius: 6px;
+  background: #323638;
+  color: #f2f2f2;
+  font-weight: 700;
+}
+.help-answers div:first-child dt {
+  color: #88ecf4;
+  background: #17363a;
+}
+.help-answers div:last-child dt {
+  color: #ffcb7b;
+  background: #3c2e1a;
+}
+.help-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 22px;
+  margin-top: 12px;
+}
+.help-links button {
+  color: var(--cyan);
+  font-size: 14px;
+  padding: 8px 0;
+  text-align: left;
+  white-space: normal;
+}
+.help-links button:hover {
+  text-decoration: underline;
+}
+.help-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 10px 21px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.help-footer button:disabled {
+  opacity: 0.4;
+}
+#helpNext:not(:disabled) {
+  color: var(--cyan);
+}
+@media (max-width: 760px) {
+  #helpDialog[open] {
+    grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+    height: 96dvh;
+    width: 96vw;
+  }
+  .help-heading {
+    padding: 8px 10px 8px 14px;
+  }
+  .help-heading span {
+    display: none;
+  }
+  .help-tabs {
+    grid-row: 2;
+    display: flex;
+    gap: 4px;
+    padding: 7px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overscroll-behavior: contain;
+  }
+  .help-tabs button {
+    flex: none;
+    width: auto;
+    min-height: 36px;
+    font-size: 13px;
+    margin: 0;
+  }
+  .help-page {
+    padding: 18px 16px;
+    font-size: 14px;
+  }
+  .help-page h3 {
+    font-size: 19px;
+  }
+  .help-footer {
+    padding: 7px;
+  }
+}

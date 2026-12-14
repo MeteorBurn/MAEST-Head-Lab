@@ -16,6 +16,7 @@ const fmt = (v) => String(v).padStart(2, '0');
 const mm = (v) => `${fmt(Math.floor(v / 60))}:${fmt(Math.floor(v) % 60)}`;
 const decimal = (n, d = 3) => n.toFixed(d).replace('.', ',');
 const pct = (n) => Math.round(n * 100) + '%';
+const genrePct = (n) => decimal(n * 100, 1) + '%';
 const meter = (v, extra = '') => `<span class="line ${extra}"><i style="width:${pct(v)}"></i></span>`;
 const metric = (label, value, icon, sub) =>
   `<div class="stat"><div class="base"><div class="label spread"><span>${label}</span>${ico(icon, 17)}</div><div class="value">${value}</div></div><div class="stripe">${sub}</div></div>`;
@@ -82,7 +83,8 @@ const filtered = () =>
   );
 
 function navrow(code, label, name, val = '', active = false) {
-  return `<button class="navbtn ${active ? 'current' : ''}" data-act="${code}" title="${label}" ${active ? 'aria-current="page"' : ''}>${ico(name, 18)}<span>${label}</span>${val !== '' ? `<i>${val}</i>` : ''}</button>`;
+  const help = code === 'help' ? 'aria-haspopup="dialog" aria-keyshortcuts="F1"' : '';
+  return `<button class="navbtn ${active ? 'current' : ''}" data-act="${code}" title="${label}" ${help} ${active ? 'aria-current="page"' : ''}>${ico(name, 18)}<span>${label}</span>${val !== '' ? `<i>${val}</i>` : ''}</button>`;
 }
 const logo = `<svg class="logo" width="25" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M2 10.5v5M6.4 6.25v13.5M10.8 2.8v20.4M15.2 7.8v10.4M19.6 5v16M24 10v6"/></svg>`;
 function sidebar() {
@@ -102,6 +104,7 @@ function sidebar() {
  ${navrow('shortcuts', 'Горячие клавиши', 'Keyboard')}
  ${navrow('backup', 'Скачать разметку', 'Download')}
  ${navrow('settings', 'Настройки', 'Settings')}
+ ${navrow('help', 'Справка', 'CircleHelp')}
  <button data-act="model" class="module" title="Базовая модель MAEST"><div class="icon middle">${ico('Layers3', 18)}</div>
  <span class="grow"><b class="clip">MAEST</b><small class="clip sub">Discogs-519</small></span>${ico('ChevronsUpDown', 15)}</button>
  </div></aside>`;
@@ -360,12 +363,13 @@ function fileRow(icoName, name, about) {
   return `<div class="package-file">${ico(icoName, 23)}<div class="grow"><strong>${name}</strong><small>${about}</small></div></div>`;
 }
 function scores(arr, labels, lim = []) {
+  const percentage = lim.length ? genrePct : pct;
   return arr
     .map((v, i) => ({ v, g: labels[i], on: v >= (lim[i] || 0) }))
     .sort((a, b) => b.v - a.v)
     .map(
       ({ v, g, on }) =>
-        `<div class="confidence"><span class="clip" title="${esc(g)}">${esc(g)}</span>${meter(v, on ? '' : 'disabled')}<span class="right ${on ? 'cyan' : 'sub'}">${pct(v)}</span></div>`,
+        `<div class="confidence"><span class="clip" title="${esc(g)}">${esc(g)}</span>${meter(v, on ? '' : 'disabled')}<span class="right ${on ? 'cyan' : 'sub'}">${percentage(v)}</span></div>`,
     )
     .join('');
 }
@@ -376,7 +380,9 @@ function render(reset = false) {
     side = document.querySelector('.drawer-body');
   const scroll = main && !reset ? main.scrollTop : 0,
     scroll2 = side && !reset ? side.scrollTop : 0;
-  const key = document.activeElement && document.activeElement.getAttribute('data-act');
+  const active = document.activeElement;
+  const key = active?.getAttribute('data-act');
+  const rename = !reset && $('rename');
   root.className = [
     page,
     left && !narrow ? 'collapsed' : '',
@@ -398,6 +404,11 @@ function render(reset = false) {
     sidebar() +
     `<main>${topbar()}<div class="space">${area}</div></main>` +
     detail;
+  // Keep the draft and selection only while editing the same genre.
+  if (rename && rename.defaultValue === $('rename')?.defaultValue) {
+    $('rename').replaceWith(rename);
+    if (rename === active) rename.focus({ preventScroll: true });
+  }
   document.querySelector('main').scrollTop = scroll;
   document.querySelector('.drawer-body').scrollTop = scroll2;
   if (reset) window.scrollTo(0, 0);

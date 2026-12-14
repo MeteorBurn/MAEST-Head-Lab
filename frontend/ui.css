@@ -2486,7 +2486,7 @@ main {
 }
 .confidence {
   display: grid;
-  grid-template-columns: 29% minmax(0, 1fr) 12%;
+  grid-template-columns: 29% minmax(0, 1fr) minmax(62px, 12%);
   min-height: 46px;
   align-items: center;
   border-top: 1px solid var(--line);
@@ -2522,7 +2522,7 @@ select option {
     margin-top: 14px;
   }
   .confidence {
-    grid-template-columns: 42% 1fr 17%;
+    grid-template-columns: 42% 1fr minmax(56px, 17%);
     font-size: 13px;
   }
   .top .actions .square {
@@ -2761,6 +2761,11 @@ body:before {
   }
   .drawer .groupcard.groupmore {
     display: block;
+  }
+}
+@media (max-width: 880px) and (max-height: 740px) {
+  .rail .navbtn {
+    height: 36px;
   }
 }
 @media (max-width: 530px) {
