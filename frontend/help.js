@@ -2,7 +2,7 @@
 
 // The guide lives outside the workspace so switching topics keeps the current
 // track, playback position, filters and unsaved form fields intact.
-const helpTopics = [
+const helpTopicsRu = [
   {
     id: 'start',
     label: 'С чего начать',
@@ -182,6 +182,8 @@ const helpTopics = [
   },
 ];
 
+const helpTopics = lang === 'en' ? helpTopicsEn : helpTopicsRu;
+
 function openHelp() {
   if (mobileMenu) {
     const restoreMenu = document.activeElement !== document.body;
@@ -195,10 +197,10 @@ function openHelp() {
   const dialog = $('helpDialog');
   dialog.innerHTML = `
     <header class="help-heading">
-      ${ico('CircleHelp', 22, 'cyan')}<h2 id="helpTitle">Справка</h2>
-      <span>MAEST Head Lab</span>${sq('closeHelp', 'X', 'Закрыть справку')}
+      ${ico('CircleHelp', 22, 'cyan')}<h2 id="helpTitle">${tr`Справка`}</h2>
+      <span>MAEST Head Lab</span>${sq('closeHelp', 'X', tr('Закрыть справку'))}
     </header>
-    <div class="help-tabs scroll" role="tablist" aria-label="Темы справки">
+    <div class="help-tabs scroll" role="tablist" aria-label="${tr`Темы справки`}">
       ${helpTopics.map(({ id, label, icon }) =>
         `<button id="topic-${id}" role="tab" aria-controls="help-${id}">${ico(icon, 17)}${label}</button>`,
       ).join('')}
@@ -207,9 +209,9 @@ function openHelp() {
       `<section class="help-page scroll" role="tabpanel" tabindex="0" hidden id="help-${id}" aria-labelledby="topic-${id}">${body}</section>`,
     ).join('')}
     <footer class="help-footer">
-      <button id="helpBack">${ico('ArrowLeft', 16)}Назад</button>
+      <button id="helpBack">${ico('ArrowLeft', 16)}${tr`Назад`}</button>
       <span id="helpCount"></span>
-      <button id="helpNext">Далее${ico('ArrowRight', 16)}</button>
+      <button id="helpNext">${tr`Далее`}${ico('ArrowRight', 16)}</button>
     </footer>`;
   const tabs = Array.from(dialog.querySelectorAll('[role="tab"]'));
   const list = dialog.querySelector('[role="tablist"]');
@@ -230,7 +232,7 @@ function openHelp() {
     });
     $('helpBack').disabled = index === 0;
     $('helpNext').disabled = index === tabs.length - 1;
-    $('helpCount').textContent = `${index + 1} из ${tabs.length}`;
+    $('helpCount').textContent = tr`${index + 1} из ${tabs.length}`;
     tabs[index].focus({ preventScroll: true });
     revealTopic();
   }

@@ -124,7 +124,7 @@ def load_features(model, root, key, device, check=lambda: None):
                 and np.isfinite(logits).all()
             ):
                 return torch.from_numpy(logits), torch.from_numpy(x)
-        raise ValueError("Повреждён кэш признаков. Удалите файл " + str(dest))
+        raise ValueError(f"Повреждён кэш признаков. Удалите файл {dest}")
     return compute_features(model, root, key, device, src, mono(src), check)
 
 

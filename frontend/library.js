@@ -8,8 +8,9 @@ const positions = new Map();
 const edits = new Map();
 let additions = [], importToken = null;
 
+let chosenLanguage = lang;
 function projectSettings() {
-  return { title: headTitle, genres: [...kinds], device: modelDevice.toLowerCase(), epochs: epochCount };
+  return { title: headTitle, genres: [...kinds], device: modelDevice.toLowerCase(), epochs: epochCount, language: chosenLanguage };
 }
 
 function editTrack(track, fields) {
@@ -28,12 +29,19 @@ function decide(track, genre, answer) {
   track.marks[genre] = answer;
   stats.counts[what(track)]++;
   editTrack(track, { marks: { [genre]: answer } });
+  if (page === 'hunt' && hunt && Number.isFinite(track.score)) {
+    // Keep the confirmed share current without reloading the list under the pointer.
+    const row = hunt.checked[track.score >= hunt.threshold ? 1 : 0];
+    if (old !== 'unknown') row[old === 'yes' ? 0 : 1]--;
+    if (answer !== 'unknown') row[answer === 'yes' ? 0 : 1]++;
+    if (track.score >= hunt.threshold) hunt.matching += (answer === 'unknown') - (old === 'unknown');
+  }
   if (filter || query) reloadList().catch(fail);
 }
 
 function flush() {
   clearTimeout(saveTimer);
-  if (blocked) return Promise.reject(new Error('Есть конфликт изменений. Скачайте копию перед обновлением.'));
+  if (blocked) return Promise.reject(new Error(tr('Есть конфликт изменений. Скачайте копию перед обновлением.')));
   if (saveTask) return saveTask.then(() => dirty ? flush() : undefined);
   if (!dirty) return Promise.resolve();
   const sent = new Map(edits), batch = additions;
@@ -49,7 +57,7 @@ function flush() {
     importToken = null;
     if (!dirty) {
       stats = result;
-      setPhase('Сохранено');
+      setPhase(tr('Сохранено'));
     } else {
       stats.genre_ids.splice(0, result.genre_ids.length, ...result.genre_ids);
       stats.counts[0] += result.added;
@@ -60,7 +68,7 @@ function flush() {
   }).catch((err) => {
     dirty = true;
     blocked = err.code === 409;
-    setPhase('Не сохранено');
+    setPhase(tr('Не сохранено'));
     throw err;
   }).finally(() => (saveTask = null));
   return saveTask;
@@ -80,14 +88,14 @@ async function backup() {
     saved = await api('state?backup=true');
   } catch {
     downloadJSON({ partial: true, local_changes: local }, 'MAEST-changes.json');
-    fail(new Error('База недоступна. В копии только локальные правки. Сохраните её отдельно от полной копии.'));
+    fail(new Error(tr('База недоступна. В копии только локальные правки. Сохраните её отдельно от полной копии.')));
     return;
   }
   const doc = saved.document;
   if (saved.revision !== base) {
     // Never assign a remote vote to a different local genre occupying the same slot.
     downloadJSON({ ...doc, genre_ids: saved.genre_ids, local_changes: local }, name);
-    notice('В копии версии разделены. Ваши правки находятся в local_changes.');
+    notice(tr('В копии версии разделены. Ваши правки находятся в local_changes.'));
     return;
   }
   const previous = new Map(saved.genre_ids.map((id, i) => [id, doc.genres[i]]));
@@ -143,14 +151,14 @@ async function boot() {
   revision = data.revision;
   stats = data.stats;
   kinds.push(...doc.genres);
-  headTitle = doc.title || 'Мой проект';
+  headTitle = doc.title || tr('Мой проект');
   modelDevice = doc.device?.toUpperCase() || 'CPU';
   epochCount = doc.epochs || 30;
   displayPage(data);
   selected = items[0] || null;
   ({ model, runs, job, library } = status);
   loaded = true;
-  setPhase('Локально');
+  setPhase(tr('Локально'));
   render(true);
   if (job.status === 'running') schedule();
   if (library.status === 'running') syncLibrary().catch(fail);
@@ -195,7 +203,7 @@ async function loadPage(seq, { anchor, move = 0, pick = false, reset = false }) 
     return reloadList({ anchor, move, pick, reset });
   if (data.revision !== revision) {
     blocked = true;
-    throw new Error('Проект изменён в другом окне. Обновите страницу.');
+    throw new Error(tr('Проект изменён в другом окне. Обновите страницу.'));
   }
   pageSize = size;
   displayPage(data);
@@ -215,7 +223,7 @@ async function loadPage(seq, { anchor, move = 0, pick = false, reset = false }) 
       index = t.id;
       tab = 0;
     }
-  } else if (move && !items.length) notice('В текущем списке нет треков');
+  } else if (move && !items.length) notice(tr('В текущем списке нет треков'));
   render(reset);
 }
 
@@ -233,7 +241,7 @@ async function findUnmarked() {
   await flush();
   const data = await fetchPage({ size: 1, genre: gsel, answer: 'unknown' });
   if (seq !== listRequest) return;
-  if (data.revision !== revision) throw new Error('Проект изменился. Обновите страницу.');
-  if (!data.rows.length) return notice('По этому жанру все треки размечены');
+  if (data.revision !== revision) throw new Error(tr('Проект изменился. Обновите страницу.'));
+  if (!data.rows.length) return notice(tr('По этому жанру все треки размечены'));
   go('annotate', unpack(data.rows[0]));
 }

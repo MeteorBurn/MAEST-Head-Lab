@@ -14,12 +14,12 @@ const sq = (action, icon, title, size = 18, mod = '', icoMod = '') =>
   `<button class="square ${mod}" title="${title}" aria-label="${title}" data-act="${action}">${ico(icon, size, icoMod)}</button>`;
 const fmt = (v) => String(v).padStart(2, '0');
 const mm = (v) => `${fmt(Math.floor(v / 60))}:${fmt(Math.floor(v) % 60)}`;
-const decimal = (n, d = 3) => n.toFixed(d).replace('.', ',');
+const decimal = (n, d = 3) => (lang === 'ru' ? n.toFixed(d).replace('.', ',') : n.toFixed(d));
 const pct = (n) => Math.round(n * 100) + '%';
 const genrePct = (n) => decimal(n * 100, 1) + '%';
 const meter = (v, extra = '') => `<span class="line ${extra}"><i style="width:${pct(v)}"></i></span>`;
 const metric = (label, value, icon, sub) =>
-  `<div class="stat"><div class="base"><div class="label spread"><span>${label}</span>${ico(icon, 17)}</div><div class="value">${value}</div></div><div class="stripe">${sub}</div></div>`;
+  `<div class="stat"><div class="label spread"><span>${label}</span>${ico(icon, 16)}</div><div class="value">${value}</div>${sub ? `<div class="stat-note">${sub}</div>` : ''}</div>`;
 const kv = (k, v) => `<div class="detail-row"><span>${k}</span><span>${v}</span></div>`;
 const tip = (s) => `<div class="info">${ico('Info', 15)}<span>${s}</span></div>`;
 const badge = (text, c = '') => `<span class="badge ${c}">${text}</span>`;
@@ -33,17 +33,17 @@ let model,
   job = {},
   result,
   analyzing = false;
-let phase = 'Загрузка',
+let phase = tr('Загрузка'),
   importing = false;
-const projects = ['Все', 'Без меток', 'На проверку', 'Готово'];
+const projects = [tr('Все'), tr('Без меток'), tr('На проверку'), tr('Готово')];
 const what = (t) => (t.marks.every((s) => s === 'unknown') ? 1 : t.marks.some((s) => s === 'unknown') ? 2 : 3);
 const names = {
-  annotate: 'Разметка',
-  genres: 'Жанры',
-  train: 'Обучение',
-  hunt: 'Кандидаты',
-  analyze: 'Распознавание',
-  export: 'Экспорт головы',
+  annotate: tr('Разметка'),
+  genres: tr('Жанры'),
+  train: tr('Обучение'),
+  hunt: tr('Кандидаты'),
+  analyze: tr('Распознавание'),
+  export: tr('Экспорт головы'),
 };
 let page = 'annotate',
   index = 0,
@@ -62,7 +62,7 @@ let left = false,
   playing = false,
   toast;
 let mobileMenu = false,
-  headTitle = 'Мой проект',
+  headTitle = tr('Мой проект'),
   modelDevice = 'CPU',
   epochCount = 30;
 const statusFor = (t) => badge(projects[what(t)], ['', '', 'review', 'ok'][what(t)]);
@@ -71,6 +71,8 @@ const chosen = () => selected;
 const inferenceRun = () => (baseOnly ? null : run);
 const tooShort = (t) => !t.missing && t.duration < model.min_seconds;
 const fullname = (t) => esc(t.artist ? t.artist + ' — ' + t.title : t.title);
+// The title leads, the artist steps back. Screen readers and tooltips keep the full name.
+const trackName = (t) => (t.artist ? `<span class="by">${esc(t.artist)} — </span>` : '') + esc(t.title);
 function navrow(code, label, name, val = '', active = false) {
   const help = code === 'help' ? 'aria-haspopup="dialog" aria-keyshortcuts="F1"' : '';
   return `<button aria-label="${esc(label)}" class="navbtn ${active ? 'current' : ''}" data-act="${code}" title="${label}" ${help} ${active ? 'aria-current="page"' : ''}>${ico(name, 18)}<span>${label}</span>${val !== '' ? `<i>${val}</i>` : ''}</button>`;
@@ -78,62 +80,62 @@ function navrow(code, label, name, val = '', active = false) {
 const logo = `<svg class="logo" width="25" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M2 10.5v5M6.4 6.25v13.5M10.8 2.8v20.4M15.2 7.8v10.4M19.6 5v16M24 10v6"/></svg>`;
 function sidebar() {
   const [n, , review] = state();
-  return `<aside class="rail"><div class="brand">${logo}<span>MAEST Head Lab</span>${sq('rail', 'X', 'Закрыть меню', 18, 'close-nav')}</div>
- ${btn('import', importing ? 'Импорт…' : 'Добавить треки', 'FileAudio')}
- ${btn('folder', 'Добавить папку', 'FolderPlus')}
- <nav><div class="group"><div class="group-title">Коллекция</div>
- ${navrow('annotate', 'Разметка', 'ListMusic', n, page === 'annotate' && filter !== 2)}
- ${navrow('genres', 'Жанры', 'Tags', kinds.length, page === 'genres')}
- ${navrow('review', 'На проверку', 'ScanSearch', review, page === 'annotate' && filter === 2)}
- </div><div class="group"><div class="group-title">Модель</div>
- ${navrow('train', 'Обучение', 'ChartSpline', '', page === 'train')}
- ${navrow('hunt', 'Кандидаты', 'Sparkles', '', page === 'hunt')}
- ${navrow('analyze', 'Распознавание', 'AudioLines', '', page === 'analyze')}
- ${navrow('export', 'Экспорт головы', 'Package', '', page === 'export')}
+  return `<aside class="rail"><div class="brand">${logo}<span>MAEST Head Lab</span>${sq('rail', 'X', tr('Закрыть меню'), 18, 'close-nav')}</div>
+ ${btn('import', importing ? tr('Импорт…') : tr('Добавить треки'), 'FileAudio')}
+ ${btn('folder', tr('Добавить папку'), 'FolderPlus')}
+ <nav><div class="group"><div class="group-title">${tr`Коллекция`}</div>
+ ${navrow('annotate', tr('Разметка'), 'ListMusic', n, page === 'annotate' && filter !== 2)}
+ ${navrow('genres', tr('Жанры'), 'Tags', kinds.length, page === 'genres')}
+ ${navrow('review', tr('На проверку'), 'ScanSearch', review, page === 'annotate' && filter === 2)}
+ </div><div class="group"><div class="group-title">${tr`Модель`}</div>
+ ${navrow('train', tr('Обучение'), 'ChartSpline', '', page === 'train')}
+ ${navrow('hunt', tr('Кандидаты'), 'Sparkles', '', page === 'hunt')}
+ ${navrow('analyze', tr('Распознавание'), 'AudioLines', '', page === 'analyze')}
+ ${navrow('export', tr('Экспорт головы'), 'Package', '', page === 'export')}
  </div></nav>
  <div class="rail-footer">
- ${navrow('shortcuts', 'Горячие клавиши', 'Keyboard')}
- ${navrow('backup', 'Скачать разметку', 'Download')}
- ${navrow('settings', 'Настройки', 'Settings')}
- ${navrow('help', 'Справка', 'CircleHelp')}
- <button data-act="model" class="module" title="Базовая модель MAEST"><div class="icon middle">${ico('Layers3', 18)}</div>
+ ${navrow('shortcuts', tr('Горячие клавиши'), 'Keyboard')}
+ ${navrow('backup', tr('Скачать разметку'), 'Download')}
+ ${navrow('settings', tr('Настройки'), 'Settings')}
+ ${navrow('help', tr('Справка'), 'CircleHelp')}
+ <button data-act="model" class="module" title="${tr`Базовая модель MAEST`}"><div class="icon middle">${ico('Layers3', 18)}</div>
  <span class="grow"><b class="clip">MAEST</b><small class="clip sub">Discogs-519</small></span>${ico('ChevronsUpDown', 15)}</button>
  </div></aside>`;
 }
 function topbar() {
   const action = {
     annotate: state()[0] && page === 'annotate'
-      ? progressLine() + sq('clearTracks', 'Trash2', 'Удалить все треки из проекта')
+      ? progressLine() + sq('clearTracks', 'Trash2', tr('Удалить все треки из проекта'))
       : '',
-    genres: kinds.length ? btn('addgenre', 'Добавить жанр', 'Plus') : '',
-    train: run ? btn('hunt', 'Кандидаты', 'Sparkles') : '',
-    hunt: btn('annotate', 'К разметке', 'ListMusic'),
-    analyze: btn('annotate', 'К разметке', 'ListMusic'),
-    export: btn('attach', 'Подключить ZIP', 'Upload'),
+    genres: kinds.length ? btn('addgenre', tr('Добавить жанр'), 'Plus') : '',
+    train: run ? btn('hunt', tr('Кандидаты'), 'Sparkles') : '',
+    hunt: btn('annotate', tr('К разметке'), 'ListMusic'),
+    analyze: btn('annotate', tr('К разметке'), 'ListMusic'),
+    export: btn('attach', tr('Подключить ZIP'), 'Upload'),
   }[page];
   return `<header class="top${importing && analyzing ? ' concurrent' : ''}"><div class="row grow">
- ${sq('rail', 'PanelLeft', 'Показать или скрыть меню', 18, 'first')}<i class="pipe"></i><h1>${page === 'annotate' && filter === 2 ? 'На проверку' : names[page]}</h1>
+ ${sq('rail', 'PanelLeft', tr('Показать или скрыть меню'), 18, 'first')}<i class="pipe"></i><h1>${page === 'annotate' && filter === 2 ? tr('На проверку') : names[page]}</h1>
  <span class="where clip">${esc(headTitle)}</span><span class="tag" id="phase" role="status">${esc(phase)}</span></div><div class="row actions">
- ${importing ? btn('stopImport', importing.cancelled ? 'Остановка…' : 'Отменить импорт', 'X') : ''}
- ${analyzing ? btn('stopAnalysis', analyzing.cancelled ? 'Остановка…' : 'Отменить анализ', 'X') : ''}
+ ${importing ? btn('stopImport', importing.cancelled ? tr('Остановка…') : tr('Отменить импорт'), 'X') : ''}
+ ${analyzing ? btn('stopAnalysis', analyzing.cancelled ? tr('Остановка…') : tr('Отменить анализ'), 'X') : ''}
  ${!importing && !analyzing ? action : ''}
- ${!right ? sq('open', 'PanelRightOpen', 'Показать детали') : ''}</div></header>`;
+ ${!right ? sq('open', 'PanelRightOpen', tr('Показать детали')) : ''}</div></header>`;
 }
 function inspector(heading, sections, content, footer = '') {
-  return `<aside class="drawer"${!right && innerWidth > 880 ? ' inert' : ''}><div class="drawer-title"><h2 class="clip">${heading}</h2>${sq('close', 'X', 'Скрыть панель', 17)}</div>
+  return `<aside class="drawer"${!right && innerWidth > 880 ? ' inert' : ''}><div class="drawer-title"><h2 class="clip">${heading}</h2>${sq('close', 'X', tr('Скрыть панель'), 17)}</div>
  ${sections.length ? `<div class="tabs">${sections.map((s, i) => `<button class="tab ${i === tab ? 'on' : ''}" data-act="tab:${i}" aria-pressed="${i === tab}">${s}</button>`).join('')}</div>` : ''}
  <div class="drawer-body">${content}</div>${footer ? `<div class="drawer-bottom">${footer}</div>` : ''}</aside>`;
 }
 function progressLine() {
   const done = state()[3], ratio = done / state()[0];
-  return `<div class="collection-progress" title="Размечено по всем жанрам">
-   <span>Готово <b>${done}</b> из ${state()[0]}</span>${meter(ratio)}<span class="cyan">${pct(ratio)}</span>
+  return `<div class="collection-progress" title="${tr`Размечено по всем жанрам`}">
+   <span>${tr`Готово`} <b>${done}</b> ${tr`из ${state()[0]}`}</span>${meter(ratio)}<span class="cyan">${pct(ratio)}</span>
   </div>`;
 }
 function waveform(t) {
-  if (t.missing) return '<div class="empty">Файл недоступен. Повторите импорт.</div>';
-  if (t.skipWave) return '<div class="empty"><button class="link" data-act="retryWave">Показать форму сигнала</button></div>';
-  if (!t.peaks) return '<div class="empty" id="loadingWave">Строю волну… <button class="link" data-act="stopWave">Отменить</button></div>';
+  if (t.missing) return `<div class="empty">${tr`Файл недоступен. Повторите импорт.`}</div>`;
+  if (t.skipWave) return `<div class="empty"><button class="link" data-act="retryWave">${tr`Показать форму сигнала`}</button></div>`;
+  if (!t.peaks) return `<div class="empty" id="loadingWave">${tr`Строю волну…`} <button class="link" data-act="stopWave">${tr`Отменить`}</button></div>`;
   const w = 1360;
   const bars = t.peaks
     .map(
@@ -142,7 +144,7 @@ function waveform(t) {
     )
     .join('');
   const ratio = t.pos / (t.duration || 1);
-  return `<div class="wavebox" id="wave" role="slider" aria-label="Позиция в треке" aria-valuemin="0" aria-valuemax="${t.duration}" aria-valuenow="${Math.floor(t.pos)}" tabindex="0" title="Изменить позицию">
+  return `<div class="wavebox" id="wave" role="slider" aria-label="${tr`Позиция в треке`}" aria-valuemin="0" aria-valuemax="${t.duration}" aria-valuenow="${Math.floor(t.pos)}" tabindex="0" title="${tr`Изменить позицию`}">
  <svg viewBox="0 0 1360 110" preserveAspectRatio="none"><defs>
  <linearGradient id="progress" x1="0" x2="1" y1="0" y2="0">
  <stop id="progressA" offset="${ratio}" stop-color="#76dce4"/><stop id="progressB" offset="${ratio}" stop-color="#9c9ea1"/></linearGradient></defs>
@@ -153,18 +155,18 @@ function pctExact(v) {
   return `${(v * 100).toFixed(3)}%`;
 }
 function player() {
-  return `<footer id="playerBar" class="player transport" aria-label="Плеер">
+  return `<footer id="playerBar" class="player transport" aria-label="${tr`Плеер`}">
  <div class="now" id="nowPlaying"><h2 class="clip"></h2><div class="file-info clip"></div></div>
  <div class="row trackctrl">
- ${sq('prev', 'SkipBack', 'Предыдущий трек', 18, '', 'fill')}
- ${sq('back', 'RotateCcw', 'Назад на 10 секунд', 18)}
- ${sq('play', playing ? 'Pause' : 'Play', 'Пауза или воспроизведение · пробел', 17, 'play', 'fill')}
- ${sq('ahead', 'RotateCw', 'Вперёд на 10 секунд', 18)}
- ${sq('next', 'SkipForward', 'Следующий трек', 18, '', 'fill')}
+ ${sq('prev', 'SkipBack', tr('Предыдущий трек'), 18, '', 'fill')}
+ ${sq('back', 'RotateCcw', tr('Назад на 10 секунд'), 18)}
+ ${sq('play', playing ? 'Pause' : 'Play', tr('Пауза или воспроизведение · пробел'), 17, 'play', 'fill')}
+ ${sq('ahead', 'RotateCw', tr('Вперёд на 10 секунд'), 18)}
+ ${sq('next', 'SkipForward', tr('Следующий трек'), 18, '', 'fill')}
  </div>
  <div class="timeline"><span id="readTime"></span><div id="waveSlot"></div><span id="endTime"></span></div>
- <div class="row volume">${sq('loop', 'Repeat2', 'Повтор трека', 17, loop ? 'on cyan' : '')}${sq('mute', volume ? 'Volume2' : 'VolumeX', 'Выключить или включить звук', 18)}
- <input type="range" id="vol" min="0" max="100" value="${volume}" style="--vol:${volume}%" aria-label="Громкость"></div>
+ <div class="row volume">${sq('loop', 'Repeat2', tr('Повтор трека'), 17, loop ? 'on cyan' : '')}${sq('mute', volume ? 'Volume2' : 'VolumeX', tr('Выключить или включить звук'), 18)}
+ <input type="range" id="vol" min="0" max="100" value="${volume}" style="--vol:${volume}%" aria-label="${tr`Громкость`}"></div>
  </footer>`;
 }
 let playerTrack = null;
@@ -196,47 +198,47 @@ function chips(t) {
 }
 const numRows = () =>
   Math.min(200, Math.max(4, Math.floor((innerHeight - (innerHeight <= 865 ? 294 : 348)) / (innerHeight <= 865 ? 39 : 43))));
-const decisions = [['no', 'Нет'], ['unknown', '?'], ['yes', 'Да']];
+const decisions = [['no', tr('Нет')], ['unknown', '?'], ['yes', tr('Да')]];
 function markButtons(t, genre, inline = false) {
   const action = inline ? `mark:${t.id}` : `decide:${genre}`;
   const label = (inline ? fullname(t) + ' · ' : '') + esc(kinds[genre]);
   return `<div class="marks">${decisions.map(([code, text]) =>
-    `<button class="${code === 'unknown' ? 'mid' : ''} ${code === t.marks[genre] ? 'mark-' + code : ''}" aria-pressed="${code === t.marks[genre]}" aria-label="${label} · ${code === 'unknown' ? 'Не уверен' : text}" data-act="${action}:${code}">${text}</button>`,
+    `<button class="${code === 'unknown' ? 'mid' : ''} ${code === t.marks[genre] ? 'mark-' + code : ''}" aria-pressed="${code === t.marks[genre]}" aria-label="${label} · ${code === 'unknown' ? tr('Не уверен') : text}" data-act="${action}:${code}">${text}</button>`,
   ).join('')}</div>`;
 }
 function rowPlay(t) {
   const on = t === chosen() && playing;
-  const label = on ? 'Пауза' : 'Воспроизвести';
+  const label = on ? tr('Пауза') : tr('Воспроизвести');
   return `<button class="square row-play" data-act="listen:${t.id}" aria-label="${label} · ${fullname(t)}" title="${label}" ${t.missing ? 'disabled' : ''}>${ico(on ? 'Pause' : 'Play', 13, 'fill')}</button>`;
 }
 function pager(n = matches, current = step, side = false) {
   const pages = Math.max(1, Math.ceil(n / pageSize));
   if (page !== 'annotate' && pages === 1) return '';
   const prev = side ? 'examples:-1' : 'firstpage', next = side ? 'examples:1' : 'morepage';
-  const range = n ? `${current * pageSize + 1}–${Math.min(n, (current + 1) * pageSize)} из ${n}` : '0 треков';
+  const range = n ? tr`${current * pageSize + 1}–${Math.min(n, (current + 1) * pageSize)} из ${n}` : tr('0 треков');
   return `<div class="spread pages"><span>${range}</span>
-    <div class="row g12">${page === 'annotate' ? `<span>Страница ${current + 1} из ${pages}</span>` : ''}
-    <div class="row g6">${sq(prev, 'ChevronLeft', 'Предыдущая страница', 16).replace('<button ', `<button ${current === 0 ? 'disabled' : ''} `)}${sq(next, 'ChevronRight', 'Следующая страница', 16).replace('<button ', `<button ${current >= pages - 1 ? 'disabled' : ''} `)}</div></div></div>`;
+    <div class="row g12">${page === 'annotate' ? `<span>${tr`Страница ${current + 1} из ${pages}`}</span>` : ''}
+    <div class="row g6">${sq(prev, 'ChevronLeft', tr('Предыдущая страница'), 16).replace('<button ', `<button ${current === 0 ? 'disabled' : ''} `)}${sq(next, 'ChevronRight', tr('Следующая страница'), 16).replace('<button ', `<button ${current >= pages - 1 ? 'disabled' : ''} `)}</div></div></div>`;
 }
 function dataRows() {
   const genre = kinds.length ? `<th class="quick">
-    <select id="quickGenre" aria-label="Жанр для разметки в таблице" title="Жанр для разметки · ${esc(kinds[gsel])}">
+    <select id="quickGenre" aria-label="${tr`Жанр для разметки в таблице`}" title="${tr`Жанр для разметки · ${esc(kinds[gsel])}`}">
     ${kinds.map((name, i) => `<option value="${i}" ${gsel === i ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></th>` : '';
   return `<div class="gridlist">
- <table class="tbl tracks"><thead><tr><th class="idx" aria-label="Плеер">${ico('Headphones', 15)}</th><th>Трек</th><th class="time">Длина</th><th class="tagcol">Жанры</th><th class="statecol">Статус</th>${genre}</tr></thead>
+ <table class="tbl tracks"><thead><tr><th class="idx" aria-label="${tr`Плеер`}">${ico('Headphones', 15)}</th><th>${tr`Трек`}</th><th class="time">${tr`Длина`}</th><th class="tagcol">${tr`Жанры`}</th><th class="statecol">${tr`Статус`}</th>${genre}</tr></thead>
  <tbody>${items.map((t) =>
-   `<tr tabindex="0" class="${index === t.id ? 'current' : ''}" data-act="track:${t.id}" aria-selected="${index === t.id}"><td class="idx">${rowPlay(t)}</td><td title="${fullname(t)}">${fullname(t)}</td>
+   `<tr tabindex="0" class="${index === t.id ? 'current' : ''}" data-act="track:${t.id}" aria-selected="${index === t.id}"><td class="idx">${rowPlay(t)}</td><td title="${fullname(t)}">${trackName(t)}</td>
    <td class="time">${mm(t.duration)}</td><td class="tagcol">${chips(t)}</td><td class="statecol">${statusFor(t)}</td>
    ${genre ? `<td class="quick">${markButtons(t, gsel, true)}</td>` : ''}</tr>`,
  ).join('')}</tbody>
- </table>${!matches ? '<div class="empty">По этому запросу треков нет</div>' : ''}</div>${pager()}`;
+ </table>${!matches ? `<div class="empty">${tr`По этому запросу треков нет`}</div>` : ''}</div>${pager()}`;
 }
 function annotation() {
   if (!chosen()) return welcome('tracks');
   const counts = state();
   return `
  <div class="toolbar"><div class="segment">${[0, 1, 2, 3].map((i) => `<button data-act="filter:${i}" aria-pressed="${i === filter}" class="${i === filter ? 'active' : ''}">${projects[i]}<span class="count">${counts[i]}</span></button>`).join('')}</div>
- <label class="field">${ico('Search', 16)}<input id="search" maxlength="1024" aria-label="Поиск треков" placeholder="Поиск треков" value="${esc(query)}"></label></div>
+ <label class="field">${ico('Search', 16)}<input id="search" maxlength="1024" aria-label="${tr`Поиск треков`}" placeholder="${tr`Поиск треков`}" value="${esc(query)}"></label></div>
  <div id="rows">${dataRows()}</div>`;
 }
 function labelPanel() {
@@ -245,18 +247,18 @@ function labelPanel() {
     n = t.marks.filter((m) => m !== 'unknown').length;
   let content =
     tab === 0
-      ? `<div class="sheet choices"><div class="spread headrow"><span class="heading">Ответы</span><span class="sub s13">${n} из ${kinds.length}</span></div>
+      ? `<div class="sheet choices"><div class="spread headrow"><span class="heading">${tr`Ответы`}</span><span class="sub s13">${tr`${n} из ${kinds.length}`}</span></div>
  <div class="block-meter">${kinds.map((g, i) => `<i class="${t.marks[i] !== 'unknown' ? 'filled' : ''}"></i>`).join('')}</div>
  ${kinds.map((g, i) => `<div class="choose"><div class="row title">${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}<span title="${esc(g)}">${esc(g)}</span></div>${markButtons(t, i)}</div>`).join('')}</div>`
       : tab === 1
-        ? `<div class="sheet"><h3>Об аудиофайле</h3>${kv('Трек', esc(t.title))}${kv('Артист', esc(t.artist))}${kv('Формат', t.ext)}${kv('Частота', esc(t.sr || '—'))}${kv('Разрядность', esc(t.depth || '—'))}${kv('Длительность', mm(t.duration))}</div>`
-        : `<div class="sheet"><h3>Заметки к треку</h3><textarea class="noteText" id="memo" placeholder="Что стоит переслушать?">${esc(t.note)}</textarea><p class="sub">Заметки сохраняются в локальном проекте.</p></div>`;
+        ? `<div class="sheet"><h3>${tr`Об аудиофайле`}</h3>${kv(tr('Трек'), esc(t.title))}${kv(tr('Артист'), esc(t.artist))}${kv(tr('Формат'), t.ext)}${kv(tr('Частота'), esc(t.sr || '—'))}${kv(tr('Разрядность'), esc(t.depth || '—'))}${kv(tr('Длительность'), mm(t.duration))}</div>`
+        : `<div class="sheet"><h3>${tr`Заметки к треку`}</h3><textarea class="noteText" id="memo" placeholder="${tr`Что стоит переслушать?`}">${esc(t.note)}</textarea><p class="sub">${tr`Заметки сохраняются в локальном проекте.`}</p></div>`;
   return inspector(
-    'Разметка трека',
-    ['Жанры', 'Сведения', 'Заметки'],
+    tr('Разметка трека'),
+    [tr('Жанры'), tr('Сведения'), tr('Заметки')],
     content,
-    `${btn('continue', 'Сохранить и дальше', '', 'light full', `<kbd>${ico('CornerDownLeft', 13)}</kbd>`)}
- <div class="hint"><button class="link" data-act="next">Пропустить трек</button></div>`,
+    `${btn('continue', tr('Сохранить и дальше'), '', 'light full', `<kbd>${ico('CornerDownLeft', 13)}</kbd>`)}
+ <div class="hint"><button class="link" data-act="next">${tr`Пропустить трек`}</button></div>`,
   );
 }
 
@@ -278,9 +280,9 @@ function genres() {
   const stats = kinds.map((g, i) => countsFor(i));
   const n = state()[0];
   return `
-  <div class="panel distribution">${panelTitle('Баланс примеров', 'Треков в коллекции · ' + n, legend(key('Да', 'teal') + key('Нет', 'silver') + key('Без ответа', 'ash')))}
+  <div class="panel distribution">${panelTitle(tr('Баланс примеров'), `${tr`Треков в коллекции ·`} ` + n, legend(key(tr('Да'), 'teal') + key(tr('Нет'), 'silver') + key(tr('Без ответа'), 'ash')))}
   <div class="balance">
-  <div class="g-legend"><span>Жанр</span><span class="spread"><i>0%</i><i>25%</i><i>50%</i><i>75%</i><i>100%</i></span><span class="right">Да</span><span class="right">Нет</span><span class="right">?</span></div>
+  <div class="g-legend"><span>${tr`Жанр`}</span><span class="spread"><i>0%</i><i>25%</i><i>50%</i><i>75%</i><i>100%</i></span><span class="right">${tr`Да`}</span><span class="right">${tr`Нет`}</span><span class="right">?</span></div>
   ${stats
     .map(
       (
@@ -290,9 +292,9 @@ function genres() {
    <span class="stack">${v.map((s, j) => `<i class="${['teal', 'silver', 'ash'][j]}" style="flex:${s}"></i>`).join('')}</span><span class="right cyan">${v[0]}</span><span class="right">${v[1]}</span><span class="right sub">${v[2]}</span></button>`,
     )
     .join('')}</div></div>
-   <div class="spread sample-heading"><h2 class="clip">${esc(kinds[gsel])} <span class="sub regular">· ${stats[gsel][showMark]}</span></h2>${seg('sample', ['Да', 'Нет', 'Без ответа'], showMark)}</div>
-   <div class="gridlist candidates scroll"><table class="tbl"><thead><tr><th>Трек</th><th class="time">Длина</th><th class="tagcol">Жанры</th><th class="statecol">Статус</th></tr></thead>
-   <tbody>${items.map((t) => `<tr tabindex="0" data-act="show:${t.id}"><td>${fullname(t)}</td><td class="time">${mm(t.duration)}</td><td class="tagcol">${chips(t)}</td><td class="statecol">${statusFor(t)}</td></tr>`).join('')}</tbody></table>${!items.length ? '<div class="empty">Для этого ответа пока нет примеров</div>' : ''}</div>${pager()}`;
+   <div class="spread sample-heading"><h2 class="clip">${esc(kinds[gsel])} <span class="sub regular">· ${stats[gsel][showMark]}</span></h2>${seg('sample', [tr('Да'), tr('Нет'), tr('Без ответа')], showMark)}</div>
+   <div class="gridlist candidates scroll"><table class="tbl"><thead><tr><th>${tr`Трек`}</th><th class="time">${tr`Длина`}</th><th class="tagcol">${tr`Жанры`}</th><th class="statecol">${tr`Статус`}</th></tr></thead>
+   <tbody>${items.map((t) => `<tr tabindex="0" data-act="show:${t.id}"><td title="${fullname(t)}">${trackName(t)}</td><td class="time">${mm(t.duration)}</td><td class="tagcol">${chips(t)}</td><td class="statecol">${statusFor(t)}</td></tr>`).join('')}</tbody></table>${!items.length ? `<div class="empty">${tr`Для этого ответа пока нет примеров`}</div>` : ''}</div>${pager()}`;
 }
 function genrePanel() {
   if (!kinds.length) return intro();
@@ -302,41 +304,41 @@ function genrePanel() {
   const content =
     tab === 0
       ? box(
-          'Название жанра',
-          `<div class="inputbox"><input id="rename" maxlength="80" aria-label="Название жанра" value="${n}">${sq('rename', 'PencilLine', 'Переименовать жанр', 15)}</div>`,
+          tr('Название жанра'),
+          `<div class="inputbox"><input id="rename" maxlength="80" aria-label="${tr`Название жанра`}" value="${n}">${sq('rename', 'PencilLine', tr('Переименовать жанр'), 15)}</div>`,
         ) +
         box(
-          'Разметка',
-          `<div class="spread s13 sub"><span>Проверено</span><span class="white">${yes + no} из ${state()[0]}</span></div><div style="margin:10px 0 18px">${meter((yes + no) / (state()[0] || 1))}</div>` +
-            kv('Подходит', `<b class="cyan">${yes}</b>`) +
-            kv('Не подходит', no) +
-            kv('Без ответа', unknown),
+          tr('Разметка'),
+          `<div class="spread s13 sub"><span>${tr`Проверено`}</span><span class="white">${tr`${yes + no} из ${state()[0]}`}</span></div><div style="margin:10px 0 18px">${meter((yes + no) / (state()[0] || 1))}</div>` +
+            kv(tr('Подходит'), `<b class="cyan">${yes}</b>`) +
+            kv(tr('Не подходит'), no) +
+            kv(tr('Без ответа'), unknown),
         ) +
-        (cross.length ? box('Встречается вместе с', cross.slice(0, 4).map((d) => kv(esc(d.g), d.n)).join('')) : '')
+        (cross.length ? box(tr('Встречается вместе с'), cross.slice(0, 4).map((d) => kv(esc(d.g), d.n)).join('')) : '')
       : box(
-          'Треки с ответом «Да»',
+          tr('Треки с ответом «Да»'),
           (examples
             .map(
               (t) =>
                 `<button class="navbtn" data-act="show:${t.id}"><span class="clip">${fullname(t)}</span><i>${ico('ArrowRight', 14)}</i></button>`,
             )
-            .join('') || '<p class="sub">Примеров пока нет.</p>') + pager(yes, exampleStep, true),
+            .join('') || `<p class="sub">${tr`Примеров пока нет.`}</p>`) + pager(yes, exampleStep, true),
         );
   return inspector(
     n,
-    ['Свойства', 'Примеры'],
+    [tr('Свойства'), tr('Примеры')],
     content,
-    btn('unmarked', 'Разметить треки', '', 'light full', ico('ArrowRight', 16)) +
-      `<div class="hint">Сначала откроются треки без ответа</div>`,
+    btn('unmarked', tr('Разметить треки'), '', 'light full', ico('ArrowRight', 16)) +
+      `<div class="hint">${tr`Сначала откроются треки без ответа`}</div>`,
   );
 }
 const baseInfo = () =>
   box(
-    'Базовая модель',
-    kv('Модель', 'MAEST Discogs-519') +
-      kv('Признаки', '768 на блок') +
-      kv('Нормализация', 'LayerNorm') +
-      kv('Веса MAEST', `<span class="row g6">${ico('LockKeyhole', 13)}<span>Заморожены</span></span>`),
+    tr('Базовая модель'),
+    kv(tr('Модель'), 'MAEST Discogs-519') +
+      kv(tr('Признаки'), tr('768 на блок')) +
+      kv(tr('Нормализация'), 'LayerNorm') +
+      kv(tr('Веса MAEST'), `<span class="row g6">${ico('LockKeyhole', 13)}<span>${tr`Заморожены`}</span></span>`),
   );
 function fileRow(icoName, name, about) {
   return `<div class="package-file">${ico(icoName, 23)}<div class="grow"><strong>${name}</strong><small>${about}</small></div></div>`;
@@ -477,7 +479,7 @@ function advance(dir) {
   return reloadList({ anchor: index, move: dir, pick: true, reset: innerWidth <= 880 }).catch(fail);
 }
 let modalOpener;
-function popup(title, body, ok = '', caption = 'Готово') {
+function popup(title, body, ok = '', caption = tr('Готово')) {
   modalOpener = mobileMenu ? 'rail' : document.activeElement.dataset.act;
   mobileMenu = false;
   $('root').classList.remove('menu-open');
@@ -485,7 +487,7 @@ function popup(title, body, ok = '', caption = 'Готово') {
   render();
   $('root').inert = true;
   $('overlay').innerHTML = `<section class="modal" role="dialog" aria-labelledby="mtitle" aria-modal="true">
-     <div class="spread"><h2 id="mtitle">${esc(title)}</h2>${sq('cancel', 'X', 'Закрыть')}</div>${body}${ok ? btn(ok, caption, '', 'light full') : ''}</section>`;
+     <div class="spread"><h2 id="mtitle">${esc(title)}</h2>${sq('cancel', 'X', tr('Закрыть'))}</div>${body}${ok ? btn(ok, caption, '', 'light full') : ''}</section>`;
   ($('overlay').querySelector('input') || $('overlay').querySelector('button')).focus();
 }
 const dismiss = () => {

@@ -27,6 +27,8 @@ SOURCE_DIRS = (
 SOURCE_FILES = (
     "lab.py",
     "README.md",
+    "README.en.md",
+    ".gitattributes",
     "AGENTS.md",
     "HANDOFF.md",
     "requirements.txt",

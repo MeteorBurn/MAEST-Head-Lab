@@ -1,24 +1,25 @@
 'use strict';
 
 let clearingTracks = false;
+const RESET_WORD = 'УДАЛИТЬ'; // The API expects this word in every language.
 const cleanupLabels = {
-  tracks: ['Треки', 'Вся коллекция, заметки и ссылки на файлы'],
-  answers: ['Разметка', 'Сбросить ответы «Да» и «Нет» до «?»'],
-  genres: ['Жанры', 'Все жанры, созданные в проекте'],
-  trained: ['Обученные модели', 'Веса, отчёты и история обучения'],
-  imported: ['Подключённые модели', 'Локальные копии моделей из ZIP'],
-  cache: ['Кэш', 'Признаки, метаданные и формы волн'],
+  tracks: [tr('Треки'), tr('Вся коллекция, заметки и ссылки на файлы')],
+  answers: [tr('Разметка'), tr('Сбросить ответы «Да» и «Нет» до «?»')],
+  genres: [tr('Жанры'), tr('Все жанры, созданные в проекте')],
+  trained: [tr('Обученные модели'), tr('Веса, отчёты и история обучения')],
+  imported: [tr('Подключённые модели'), tr('Локальные копии моделей из ZIP')],
+  cache: [tr('Кэш'), tr('Признаки, метаданные и формы волн')],
 };
 function cleanupSize(bytes) {
   let unit = 0;
   while (bytes >= 1024 && unit < 4) { bytes /= 1024; unit++; }
-  return bytes.toLocaleString('ru', { maximumFractionDigits: 1 }) + ' ' + ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][unit];
+  return bytes.toLocaleString(lang, { maximumFractionDigits: 1 }) + ' ' + [tr('Б'), tr('КБ'), tr('МБ'), tr('ГБ'), tr('ТБ')][unit];
 }
 function cleanupBusy() {
   return importing || picking || analyzing || transfer || startingTraining || job.status === 'running' || library.status === 'running';
 }
 async function openCleanup() {
-  if (cleanupBusy()) return notice('Дождитесь завершения текущей операции');
+  if (cleanupBusy()) return notice(tr('Дождитесь завершения текущей операции'));
   const settingsPanel = $('overlay').firstElementChild;
   const opener = settingsPanel.querySelector('[data-act="cleanup"]');
   opener.disabled = true;
@@ -33,26 +34,26 @@ async function openCleanup() {
   if (summary.revision !== revision) {
     blocked = true;
     dismiss();
-    throw new Error('Проект изменился. Обновите страницу.');
+    throw new Error(tr('Проект изменился. Обновите страницу.'));
   }
   const counts = summary.counts;
   const extra = (counts.legacy || 0) + (counts.unfinished || 0) + (counts.orphaned || 0);
   const rows = Object.entries(cleanupLabels).map(([key, [title, hint]]) =>
     `<label class="cleanup-option"><input type="checkbox" value="${key}" ${counts[key] ? '' : 'disabled'}>
-    <span>${title}<small>${hint}</small></span><b>${key === 'cache' ? cleanupSize(counts[key]) : counts[key].toLocaleString('ru')}</b></label>`,
+    <span>${title}<small>${hint}</small></span><b>${key === 'cache' ? cleanupSize(counts[key]) : counts[key].toLocaleString(lang)}</b></label>`,
   ).join('');
   settingsPanel.hidden = true;
   $('overlay').insertAdjacentHTML('beforeend', `<section class="modal cleanup" id="cleanupDialog" role="dialog"
       aria-modal="true" aria-labelledby="cleanupTitle" data-models="${summary.models}">
-    <div class="spread"><h2 id="cleanupTitle">Удаление данных</h2>${sq('cleanupBack', 'X', 'Закрыть')}</div>
+    <div class="spread"><h2 id="cleanupTitle">${tr`Удаление данных`}</h2>${sq('cleanupBack', 'X', tr('Закрыть'))}</div>
     <div id="cleanupOptions">
-      ${summary.pending ? `<p>Не удалось удалить файлов — ${summary.pending}. Закройте их и повторите очистку.</p>${btn('cleanupRetry', 'Повторить очистку', '', 'sm')}` : ''}
-      <label class="cleanup-all"><input type="checkbox" id="cleanupAll">Выбрать всё</label>
+      ${summary.pending ? `<p>${tr`Не удалось удалить файлов — ${summary.pending}. Закройте их и повторите очистку.`}</p>${btn('cleanupRetry', tr('Повторить очистку'), '', 'sm')}` : ''}
+      <label class="cleanup-all"><input type="checkbox" id="cleanupAll">${tr`Выбрать всё`}</label>
       ${rows}
-      ${extra ? `<small id="cleanupExtra">Полный сброс также удалит остаточные данные (старый снимок базы, неиспользуемые ссылки или незавершённые запуски) — ${extra}.</small>` : ''}
+      ${extra ? `<small id="cleanupExtra">${tr`Полный сброс также удалит остаточные данные (старый снимок базы, неиспользуемые ссылки или незавершённые запуски) — ${extra}.`}</small>` : ''}
       <small id="cleanupHint" role="status"></small>
-      <p>Аудиофайлы на диске, базовая MAEST-519 и настройки проекта сохранятся.</p>
-      <div class="cleanup-actions">${btn('cleanupBack', 'Отмена')}${btn('cleanupReview', 'Продолжить', '', 'danger')}</div>
+      <p>${tr`Аудиофайлы на диске, базовая MAEST-519 и настройки проекта сохранятся.`}</p>
+      <div class="cleanup-actions">${btn('cleanupBack', tr('Отмена'))}${btn('cleanupReview', tr('Продолжить'), '', 'danger')}</div>
     </div>
     <div id="cleanupReview" hidden></div>
   </section>`);
@@ -70,8 +71,8 @@ async function openCleanup() {
     const any = boxes.some(box => box.checked);
     all.checked = (any || (extra && all.checked)) && boxes.every(box => !counts[box.value] || box.checked);
     all.indeterminate = any && !all.checked;
-    $('cleanupHint').textContent = tracks ? 'Вместе с треками удалятся их разметка и кэш.'
-      : genres ? 'Вместе с жанрами удалятся ответы по ним.' : '';
+    $('cleanupHint').textContent = tracks ? tr('Вместе с треками удалятся их разметка и кэш.')
+      : genres ? tr('Вместе с жанрами удалятся ответы по ним.') : '';
     $('cleanupOptions').querySelector('[data-act="cleanupReview"]').disabled = !any && !all.checked;
   }
   $('cleanupOptions').onchange = ({ target }) => {
@@ -90,7 +91,7 @@ function cleanupBack() {
   if (!$('cleanupReview').hidden) {
     $('cleanupReview').hidden = true;
     $('cleanupOptions').hidden = false;
-    $('cleanupTitle').textContent = 'Удаление данных';
+    $('cleanupTitle').textContent = tr('Удаление данных');
     $('cleanupOptions').querySelector('[data-act="cleanupReview"]').focus();
     return;
   }
@@ -102,7 +103,7 @@ function cleanupSelection() {
   return {
     categories: [...$('cleanupOptions').querySelectorAll('.cleanup-option input:checked')].map(box => box.value),
     models: $('cleanupDialog').dataset.models,
-    confirmation: $('cleanupWord')?.value || '',
+    confirmation: $('cleanupWord')?.value === tr('УДАЛИТЬ') ? RESET_WORD : '',
   };
 }
 function reviewCleanup() {
@@ -111,29 +112,29 @@ function reviewCleanup() {
     kv(cleanupLabels[key][0], $('cleanupOptions').querySelector(`input[value="${key}"]`).parentElement.lastElementChild.textContent),
   ).join('');
   $('cleanupOptions').hidden = true;
-  $('cleanupTitle').textContent = 'Подтвердите удаление';
+  $('cleanupTitle').textContent = tr('Подтвердите удаление');
   const review = $('cleanupReview');
   review.hidden = false;
-  review.innerHTML = `<p>Будут удалены следующие данные проекта «${esc(headTitle)}».</p>${rows}
+  review.innerHTML = `<p>${tr`Будут удалены следующие данные проекта «${esc(headTitle)}».`}</p>${rows}
     ${full && $('cleanupExtra') ? '<small>' + esc($('cleanupExtra').textContent) + '</small>' : ''}
-    <p>Отменить удаление будет невозможно.</p>
-    ${full ? '<label>Для полного сброса введите <strong>УДАЛИТЬ</strong><span class="inputbox"><input id="cleanupWord" autocomplete="off" spellcheck="false"></span></label>' : ''}
-    <div class="cleanup-actions">${btn('cleanupBack', 'Назад')}${btn('cleanupConfirm', 'Удалить', 'Trash2', 'danger')}</div>`;
+    <p>${tr`Отменить удаление будет невозможно.`}</p>
+    ${full ? `<label>${tr`Для полного сброса введите`} <strong>${tr`УДАЛИТЬ`}</strong><span class="inputbox"><input id="cleanupWord" autocomplete="off" spellcheck="false"></span></label>` : ''}
+    <div class="cleanup-actions">${btn('cleanupBack', tr('Назад'))}${btn('cleanupConfirm', tr('Удалить'), 'Trash2', 'danger')}</div>`;
   const confirm = review.querySelector('[data-act="cleanupConfirm"]');
   if (full) {
     confirm.disabled = true;
-    $('cleanupWord').oninput = e => { confirm.disabled = e.target.value !== 'УДАЛИТЬ'; };
+    $('cleanupWord').oninput = e => { confirm.disabled = e.target.value !== tr('УДАЛИТЬ'); };
     $('cleanupWord').focus();
   } else review.querySelector('button').focus();
 }
 
 async function removeData(options) {
-  if (clearingTracks || cleanupBusy()) return notice('Дождитесь завершения текущей операции');
-  if ($('cleanupAll')?.checked && !options.retry && options.confirmation !== 'УДАЛИТЬ') return;
+  if (clearingTracks || cleanupBusy()) return notice(tr('Дождитесь завершения текущей операции'));
+  if ($('cleanupAll')?.checked && !options.retry && options.confirmation !== RESET_WORD) return;
   clearingTracks = true;
   $('overlay').querySelectorAll('button,input').forEach(node => node.disabled = true);
   $('overlay').querySelector('[role="dialog"]:not([hidden])').insertAdjacentHTML('beforeend',
-    '<p role="status">Удаление данных…</p>');
+    `<p role="status">${tr`Удаление данных…`}</p>`);
   try {
     await flush();
     ++listRequest;
@@ -167,10 +168,10 @@ async function removeData(options) {
     readiness = null;
     go('annotate');
     if (data.pending) {
-      fail(new Error(`Не удалось удалить файлов — ${data.pending}. Закройте их и повторите очистку в настройках.`));
+      fail(new Error(tr`Не удалось удалить файлов — ${data.pending}. Закройте их и повторите очистку в настройках.`));
     } else {
       $('failure').hidden = true;
-      notice(options.retry ? 'Очистка завершена' : 'Выбранные данные удалены');
+      notice(options.retry ? tr('Очистка завершена') : tr('Выбранные данные удалены'));
     }
   } catch (error) {
     if (error.code === 409) blocked = true;

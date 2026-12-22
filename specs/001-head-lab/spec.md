@@ -10,5 +10,6 @@ Users import local audio, create several independent genres, annotate tracks wit
 - Rank analysed tracks without an answer per genre, by score or by distance to the threshold. Never list answered tracks. Show how many positive answers of the head the user confirmed.
 - Fit only after confirmation. Choose thresholds using validation data. Report test AP and F1 for the head and the mean-vector baseline.
 - Support local playback, waveform, keyboard annotation, progress, old reports, model-only and model-plus-head inference, export and reattachment.
+- Offer the interface, help and messages in Russian and English, chosen in the project settings.
 - Provide a CPU package, a CUDA environment and a diagnostic command. See [verification](../../docs/verification.md) for the boundary between verified and pending work.
 

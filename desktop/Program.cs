@@ -35,7 +35,7 @@ namespace HeadLab
                 Run();
                 return 0;
             } catch (Exception ex) {
-                MessageBox.Show("Не удалось запустить MAEST Head Lab.\n" + ex.GetBaseException().Message,
+                MessageBox.Show(Window.Say("Не удалось запустить MAEST Head Lab.", "Could not start MAEST Head Lab.") + "\n" + ex.GetBaseException().Message,
                                 "MAEST Head Lab", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }

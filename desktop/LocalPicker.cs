@@ -14,8 +14,9 @@ namespace HeadLab
         internal static string[] Files(IWin32Window owner, bool zip)
         {
             using (var dialog = new OpenFileDialog {
-                Title = zip ? "Подключить ZIP" : "Добавить треки",
-                Filter = zip ? "Голова MAEST (*.zip)|*.zip" : "Аудиофайлы|*" + String.Join(";*", Audio),
+                Title = zip ? Window.Say("Подключить ZIP", "Attach ZIP") : Window.Say("Добавить треки", "Add tracks"),
+                Filter = zip ? Window.Say("Голова MAEST", "MAEST head") + " (*.zip)|*.zip"
+                    : Window.Say("Аудиофайлы", "Audio files") + "|*" + String.Join(";*", Audio),
                 Multiselect = !zip, RestoreDirectory = true, CheckFileExists = true
             }) {
                 return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileNames : null;
@@ -91,8 +92,8 @@ namespace HeadLab
                 uint options;
                 dialog.GetOptions(out options);
                 dialog.SetOptions(options | NoChangeDir | PickFolders | ForceFileSystem | PathMustExist);
-                dialog.SetTitle("Добавить папку");
-                dialog.SetOkButtonLabel("Выбрать папку");
+                dialog.SetTitle(Window.Say("Добавить папку", "Add folder"));
+                dialog.SetOkButtonLabel(Window.Say("Выбрать папку", "Select folder"));
                 int hr = dialog.Show(owner.Handle);
                 if (hr == unchecked((int)0x800704C7)) return null; // ERROR_CANCELLED
                 Marshal.ThrowExceptionForHR(hr);

@@ -376,6 +376,81 @@ def verify(page, root, checkpoint):
         page.evaluate("seek(0)")
         print("PASS delayed filter and position after reloading track rows")
 
+    def switch_language(code):
+        click("settings")
+        page.locator("#language").select_option(code)
+        with page.expect_navigation():
+            click("apply")
+        expect(page.locator("html")).to_have_attribute("lang", code)
+        expect(page.locator(".rail")).to_be_attached()
+
+    def check_english():
+        """Nothing but the owner's data may stay Russian."""
+
+        def russian():
+            text = page.evaluate(
+                """() => [document.body.innerText, ...[...document.querySelectorAll(
+                    '[title],[aria-label],[placeholder]')].flatMap(e =>
+                    ['title', 'aria-label', 'placeholder'].map(a => e.getAttribute(a) || ''))].join('\\n')"""
+            )
+            text = re.sub(r"Группа\s+\d|Трек\s+\d|Мой проект|Русский", "", text)
+            return [
+                s for s in text.splitlines() if re.search("[а-яё]", s, re.IGNORECASE)
+            ]
+
+        before = page.request.get(page.url + "api/state").json()
+        switch_language("en")
+        for width, height in [(1366, 768), (1024, 768), (390, 844), (320, 700)]:
+            page.set_viewport_size({"width": width, "height": height})
+            page.wait_for_timeout(180)
+            for section in ["annotate", "genres", "train", "hunt", "analyze", "export"]:
+                if width <= 1180:
+                    click("rail")
+                    assert not russian(), (section, russian())
+                click(section)
+                page.wait_for_timeout(200)
+                assert not russian(), (section, russian())
+                layout(section)
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.wait_for_timeout(180)
+        click("help")
+        for tab in page.locator("#helpDialog [role=tab]").all():
+            tab.click()
+            assert not russian(), russian()
+        page.keyboard.press("Escape")
+        click("settings")
+        for summary in page.locator(".modal summary").all():
+            summary.click()
+        assert not russian(), russian()
+        click("cleanup")
+        page.locator("#cleanupAll").check()
+        click("cleanupReview")
+        page.fill("#cleanupWord", "УДАЛИТЬ")
+        expect(button("cleanupConfirm")).to_be_disabled()
+        page.fill("#cleanupWord", "DELETE")
+        expect(button("cleanupConfirm")).to_be_enabled()
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        assert page.evaluate(
+            "trServer('«Dub» · ответов «Да» — 2. Нужно минимум три.')"
+        ) == ("“Dub” · “Yes” answers: 2. At least three are needed.")
+        assert (
+            page.evaluate("trServer('0,4 с на трек · осталось около 3 мин')")
+            == "0.4 s per track · about 3 min left"
+        )
+        assert page.evaluate("trServer('a - b.wav · Запись обрывается.')") == (
+            "a - b.wav · The recording is cut off."
+        )
+        if os.getenv("HEADLAB_SCREENSHOT"):
+            click("train")
+            page.wait_for_timeout(300)
+            page.screenshot(path=os.environ["HEADLAB_SCREENSHOT"] + ".en.png")
+        switch_language("ru")
+        after = page.request.get(page.url + "api/state").json()
+        assert dict(after, language=None) == dict(before, language=None)
+        print("PASS English interface, help and messages, language switch and data")
+
     def check_candidates(keys):
         """Fixed features and a fixed head. The page never sees a trained model."""
         import torch
@@ -426,6 +501,11 @@ def verify(page, root, checkpoint):
             row = rows.filter(has=page.locator(".mark-unknown")).first
             row.locator(f"[data-act$=':{answer}']").click()
             saved()
+        # The confirmed share follows every answer at once.
+        expect(page.locator("#confirmed")).to_have_text("2 · 67%")
+        expect(
+            rows.locator("xpath=self::*[contains(@class,'answered')]")
+        ).to_have_count(3)
         # Answered rows stay on this page, the next one starts right after them.
         expect(rows).to_have_count(25)
         click("huntPage:1")
@@ -683,6 +763,7 @@ def verify(page, root, checkpoint):
         page.goto(url)
         expect(page.locator(".collection-progress")).to_contain_text("Готово 6 из 6")
         expect(page.locator(".collection-progress .cyan")).to_have_text("100%")
+        check_english()
         click("settings")
         page.locator(".modal summary").first.click()
         for answer in ("Да", "Нет"):

@@ -16,7 +16,12 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
@@ -138,7 +143,14 @@ async def local_only(request: Request, call_next):
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "frontend" / "index.html")
+    page = ROOT / "frontend" / "index.html"
+    with closing(connect()) as db:
+        language = library.project(db)[1].get("language", "ru")
+    if language == "ru":
+        return FileResponse(page)
+    # Scripts read the language from the page before they build any text.
+    html = page.read_text("utf8")
+    return HTMLResponse(html.replace('<html lang="ru">', f'<html lang="{language}">'))
 
 
 app.mount("/ui", StaticFiles(directory=ROOT / "frontend"), name="ui")
@@ -153,6 +165,7 @@ class Settings(BaseModel):
     title: str = Field(default="Мой проект", min_length=1, max_length=70)
     device: Literal["cpu", "cuda"] = "cpu"
     epochs: int = Field(30, ge=1, le=200)
+    language: Literal["ru", "en"] = "ru"
 
 
 class State(Settings):
@@ -885,10 +898,15 @@ def analyze_library(config: Analysis):
                 state["analyzed"] += 1
             pace = (time.monotonic() - started) / state["done"]
             left = round(pace * (state["total"] - state["done"]) / 60)
-            text = f"{pace:.1f}".replace(".", ",") + " с на трек"
-            if left:
-                hours = f"{left // 60} ч " if left >= 60 else ""
-                text += f" · осталось около {hours}{left % 60} мин"
+            pace = f"{pace:.1f}".replace(".", ",")
+            if left >= 60:
+                text = (
+                    f"{pace} с на трек · осталось около {left // 60} ч {left % 60} мин"
+                )
+            elif left:
+                text = f"{pace} с на трек · осталось около {left} мин"
+            else:
+                text = f"{pace} с на трек"
             set_library_job(**dict(state, errors=list(state["errors"]), message=text))
 
         try:

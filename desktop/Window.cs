@@ -1,8 +1,10 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -16,6 +18,27 @@ namespace HeadLab
     sealed class Window : Form
     {
         const string Origin = "https://headlab.invalid/";
+
+        // The system language counts only until the page reports the project language.
+        static bool english = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "ru";
+
+        internal static string Say(string russian, string translated)
+        {
+            return english ? translated : russian;
+        }
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Windows without an attribute returns an error code and keeps its own title bar.
+            int dark = 1, caption = 0x181614; // #141618, the menu background, as 0x00BBGGRR.
+            DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));    // Immersive dark mode.
+            DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int)); // Caption color, Windows 11.
+        }
+
         internal readonly WebView2 View = new WebView2();
         readonly Worker worker;
         bool checking, closing, ready, selecting;
@@ -68,7 +91,13 @@ namespace HeadLab
                 core.Settings.IsGeneralAutofillEnabled = false;
                 core.NewWindowRequested += (s, e) => e.Handled = true;
                 core.NavigationStarting += (s, e) => e.Cancel = e.Uri != Origin;
-                core.NavigationCompleted += (s, e) => { if (e.IsSuccess) ready = true; };
+                core.NavigationCompleted += async (s, e) => {
+                    if (!e.IsSuccess) return;
+                    ready = true;
+                    try {
+                        english = await core.ExecuteScriptAsync("document.documentElement.lang") == "\"en\"";
+                    } catch (Exception) { } // The window is closing.
+                };
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
                 core.WebResourceRequested += Resource;
                 core.WebMessageReceived += Transfer;
@@ -78,7 +107,8 @@ namespace HeadLab
                 if (!closing) core.Navigate(Origin);
             } catch (Exception error) {
                 if (closing) return;
-                MessageBox.Show(this, "Не удалось открыть интерфейс. Проверьте WebView2 Runtime.\n" +
+                MessageBox.Show(this, Say("Не удалось открыть интерфейс. Проверьте WebView2 Runtime.",
+                                          "Could not open the interface. Check the WebView2 Runtime.") + "\n" +
                                 error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
             }
@@ -244,7 +274,8 @@ namespace HeadLab
                         File.WriteAllBytes(dialog.FileName, bytes);
                 }
             } catch (Exception error) {
-                MessageBox.Show(this, "Не удалось сохранить файл.\n" + error.Message, Text);
+                MessageBox.Show(this, Say("Не удалось сохранить файл.", "Could not save the file.") +
+                                "\n" + error.Message, Text);
             } finally { downloads--; }
         }
 
@@ -259,7 +290,8 @@ namespace HeadLab
                 View.Enabled = false;
                 if (downloads > 0 || await core.ExecuteScriptAsync(
                     "typeof loaded !== 'undefined' && loaded && (startingTraining || job.status === 'running')") == "true") {
-                    MessageBox.Show(this, "Дождитесь завершения текущей операции.", Text);
+                    MessageBox.Show(this, Say("Дождитесь завершения текущей операции.",
+                                              "Wait for the current operation to finish."), Text);
                     return;
                 }
                 await core.ExecuteScriptAsync("if (typeof stopWork === 'function') stopWork()");
@@ -278,7 +310,8 @@ namespace HeadLab
 
         bool Discard()
         {
-            return MessageBox.Show(this, "Не удалось подтвердить сохранение разметки. Закрыть без сохранения?",
+            return MessageBox.Show(this, Say("Не удалось подтвердить сохранение разметки. Закрыть без сохранения?",
+                                             "Could not confirm that your labels are saved. Close without saving?"),
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
     }

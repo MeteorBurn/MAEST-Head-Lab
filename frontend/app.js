@@ -18,11 +18,11 @@ async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, opts);
   if (!r.ok) {
     const problem = await r.json().catch(() => ({}));
-    const reason = typeof problem.detail === 'string' ? problem.detail : `Ошибка запроса (${r.status})`;
+    const reason = typeof problem.detail === 'string' ? trServer(problem.detail) : tr`Ошибка запроса (${r.status})`;
     throw Object.assign(new Error(reason), { code: r.status });
   }
   if (path === 'state' && opts.method === 'PATCH') revision = r.headers.get('etag');
-  return r.json();
+  return trReply(await r.json());
 }
 const jsonPost = (path, obj) =>
   api(path, {
@@ -33,7 +33,7 @@ const jsonPost = (path, obj) =>
 function fail(error) {
   const bar = $('failure');
   bar.hidden = false;
-  bar.innerHTML = `<span>${esc(error.message || error)}</span><div class="row">${blocked || dirty ? btn('backup', 'Скачать разметку', '', 'sm') : ''}${!loaded || blocked ? btn('reload', 'Обновить', '', 'sm') : dirty ? btn('retry', 'Повторить', '', 'sm') : ''}${sq('hideerror', 'X', 'Закрыть')}</div>`;
+  bar.innerHTML = `<span>${esc(trServer(error.message || String(error)))}</span><div class="row">${blocked || dirty ? btn('backup', tr('Скачать разметку'), '', 'sm') : ''}${!loaded || blocked ? btn('reload', tr('Обновить'), '', 'sm') : dirty ? btn('retry', tr('Повторить'), '', 'sm') : ''}${sq('hideerror', 'X', tr('Закрыть'))}</div>`;
 }
 function setPhase(label) {
   phase = label;
@@ -48,7 +48,7 @@ function downloadJSON(value, name) {
 }
 function changed(delay = 70) {
   dirty = true;
-  setPhase('Сохраняю…');
+  setPhase(tr('Сохраняю…'));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => flush().catch(fail), delay);
 }
@@ -68,8 +68,8 @@ function trackObject(key, name, info = {}) {
     missing: !!info.missing,
     peaks: info.peaks,
     ext: info.format || '—',
-    sr: info.rate ? `${info.rate / 1000} кГц` : '',
-    depth: info.subtype?.startsWith('PCM_') ? info.subtype.slice(4) + ' бит' : info.subtype || '',
+    sr: info.rate ? tr`${info.rate / 1000} кГц` : '',
+    depth: info.subtype?.startsWith('PCM_') ? tr`${info.subtype.slice(4)} бит` : info.subtype || '',
   };
 }
 async function syncStatus(id) {
@@ -105,7 +105,7 @@ function schedule() {
         schedule();
       } else {
         await syncStatus(job.run);
-        if (job.status === 'done') notice('Голова обучена. Откройте «Кандидаты».');
+        if (job.status === 'done') notice(tr('Голова обучена. Откройте «Кандидаты».'));
         if (job.status === 'error') fail(new Error(job.message));
       }
     } catch (e) {
@@ -132,7 +132,7 @@ function stopWork() {
 async function attached(data) {
   result = null;
   await syncStatus(data.id);
-  notice('Голова подключена. Разметка проекта сохранена.');
+  notice(tr('Голова подключена. Разметка проекта сохранена.'));
 }
 let picking = false;
 async function chooseLocal(action) {
@@ -156,11 +156,11 @@ async function chooseLocal(action) {
   }
   if (scan?.cancelled) {
     if (data?.length) window.releaseLocal(data.selection ?? data[0].selection);
-    return notice('Импорт остановлен');
+    return notice(tr('Импорт остановлен'));
   }
   if (!data) return;
   if (action === 'attach') return attached(data);
-  if (!data.length) return notice('В папке нет поддерживаемых аудиофайлов');
+  if (!data.length) return notice(tr('В папке нет поддерживаемых аудиофайлов'));
   try {
     await addFiles(data);
   } finally {
@@ -169,7 +169,7 @@ async function chooseLocal(action) {
 }
 async function addFiles(files) {
   if (!loaded || blocked || importing || !files.length) return;
-  if (!window.linkAudio) throw new Error('Для доступа к оригиналам откройте MAEST Head Lab.exe.');
+  if (!window.linkAudio) throw new Error(tr('Для доступа к оригиналам откройте MAEST Head Lab.exe.'));
   const batch = { id: 'import', cancelled: false };
   importing = batch;
   mobileMenu = false;
@@ -181,14 +181,14 @@ async function addFiles(files) {
     for (let i = 0; i < files.length && !batch.cancelled;) {
       const count = Math.min(files.length - i, i === 0 ? 1 : files.selection ? 256 : 32);
       const part = files.selection ? { selection: files.selection, offset: i, count } : files.slice(i, i + count);
-      setPhase(`Импорт ${i + 1}/${files.length}`);
+      setPhase(tr`Импорт ${i + 1}/${files.length}`);
       const results = await window.linkAudio(part);
       if (batch.cancelled) break;
       const records = [];
       for (const [j, { id, info, error, name = part[j]?.name }] of results.entries()) {
         if (error) {
           errors++;
-          if (messages.length < 3) messages.push(name + ' · ' + error);
+          if (messages.length < 3) messages.push(name + ' · ' + trServer(error));
           continue;
         }
         const { key, group, duration } = trackObject(id, name, info);
@@ -226,10 +226,10 @@ async function addFiles(files) {
     if (!batch.cancelled || dirty) throw error;
   } finally {
     importing = false;
-    if (!dirty) setPhase('Локально');
+    if (!dirty) setPhase(tr('Локально'));
     render();
   }
-  notice(`${batch.cancelled ? 'Импорт остановлен. ' : ''}Добавлено ${added} · повторов ${seen} · ошибок ${errors}`);
+  notice(tr`${batch.cancelled ? `${tr`Импорт остановлен.`} ` : ''}Добавлено ${added} · повторов ${seen} · ошибок ${errors}`);
   if (errors) fail(new Error(messages.join(' / ')));
 }
 function pause() {
@@ -252,7 +252,7 @@ function updatePlay() {
   const row = document.querySelector(`[data-act="listen:${index}"]`);
   if (row) {
     row.innerHTML = ico(playing ? 'Pause' : 'Play', 13, 'fill');
-    row.title = playing ? 'Пауза' : 'Воспроизвести';
+    row.title = playing ? tr('Пауза') : tr('Воспроизвести');
     row.setAttribute('aria-label', row.title + ' · ' + row.closest('tr').cells[1].title);
   }
 }
@@ -321,7 +321,7 @@ async function play() {
   try {
     await audio.play();
   } catch (e) {
-    if (e.name !== 'AbortError') notice('Не удалось запустить плеер. Проверьте доступность файла.');
+    if (e.name !== 'AbortError') notice(tr('Не удалось запустить плеер. Проверьте доступность файла.'));
   }
 }
 audio.addEventListener('timeupdate', () => {
@@ -345,7 +345,7 @@ audio.addEventListener('error', () => {
     audio.src = '/api/audio/' + currentKey + '?pcm=1';
     return;
   }
-  fail(new Error('Аудио не воспроизводится. Проверьте доступность файла и повторите импорт.'));
+  fail(new Error(tr('Аудио не воспроизводится. Проверьте доступность файла и повторите импорт.')));
 });
 function saveGenre(fresh) {
   const el = $(fresh ? 'newgenre' : 'rename'),
@@ -356,7 +356,7 @@ function saveGenre(fresh) {
     value.length > 80 ||
     kinds.some((g, i) => (fresh || gsel !== i) && canonical(g) === canonical(value))
   ) {
-    notice('Введите уникальное название жанра');
+    notice(tr('Введите уникальное название жанра'));
     el.focus();
     return;
   }
@@ -384,53 +384,62 @@ async function prepareTransfer() {
   const task = { id: 'transfer', cancelled: false };
   const total = state()[0];
   transfer = task;
-  button.textContent = 'Остановить проверку';
+  button.textContent = tr('Остановить проверку');
   let offset = 0, missing = 0;
   try {
     await flush();
     while (!task.cancelled && offset < total) {
-      status.textContent = `Проверено ${offset} из ${total}`;
+      status.textContent = tr`Проверено ${offset} из ${total}`;
       const batch = await api('prepare-transfer?offset=' + offset, { method: 'POST' });
       if (!batch.processed) break;
       offset += batch.processed;
       missing += batch.missing;
     }
-    status.textContent = `Подготовлено ${offset - missing} из ${total}. Ошибок: ${missing}.`;
+    status.textContent = tr`Подготовлено ${offset - missing} из ${total}. Ошибок: ${missing}.`;
   } catch (error) {
     if (!task.cancelled) status.textContent = error.message;
   } finally {
-    if (task.cancelled) status.textContent = 'Проверка остановлена. Готовые результаты сохранены.';
+    if (task.cancelled) status.textContent = tr('Проверка остановлена. Готовые результаты сохранены.');
     transfer = null;
-    button.textContent = 'Подготовить перенос';
+    button.textContent = tr('Подготовить перенос');
   }
 }
 function settings() {
   const [, unmarked, review, done] = state();
   const [yes, no] = stats.genres.reduce(([y, n], [a, b]) => [y + a, n + b], [0, 0]);
   const seconds = stats.seconds;
-  const duration = seconds < 3600 ? mm(seconds) : `${Math.floor(seconds / 3600)} ч ${fmt(Math.floor(seconds / 60) % 60)} мин`;
+  const duration = seconds < 3600 ? mm(seconds) : tr`${Math.floor(seconds / 3600)} ч ${fmt(Math.floor(seconds / 60) % 60)} мин`;
   popup(
-    'Настройки проекта',
-    `<div class="simple-row">Название проекта<label class="inputbox"><input id="project" maxlength="70" value="${esc(headTitle)}" aria-label="Название проекта"></label>
- Устройство для MAEST<label class="inputbox"><select id="device" aria-label="Устройство"><option>CPU</option><option ${modelDevice === 'CUDA' ? 'selected' : ''}>CUDA</option></select></label>
- Число эпох<label class="inputbox"><input id="nepochs" type="number" min="1" max="200" value="${epochCount}" aria-label="Число эпох" aria-describedby="epochError"></label>
+    tr('Настройки проекта'),
+    `<div class="simple-row">${tr`Название проекта`}<label class="inputbox"><input id="project" maxlength="70" value="${esc(headTitle)}" aria-label="${tr`Название проекта`}"></label>
+ ${tr`Устройство для MAEST`}<label class="inputbox"><select id="device" aria-label="${tr`Устройство`}"><option>CPU</option><option ${modelDevice === 'CUDA' ? 'selected' : ''}>CUDA</option></select></label>
+ ${tr`Язык интерфейса`}<label class="inputbox"><select id="language" aria-label="${tr`Язык интерфейса`}"><option value="ru">Русский</option><option value="en" ${lang === 'en' ? 'selected' : ''}>English</option></select></label>
+ ${tr`Число эпох`}<label class="inputbox"><input id="nepochs" type="number" min="1" max="200" value="${epochCount}" aria-label="${tr`Число эпох`}" aria-describedby="epochError"></label>
  <span class="form-error" id="epochError" role="alert"></span></div>` +
-      `<details class="more"><summary>Сводка проекта</summary>
-      ${kv('Всего треков', state()[0])}${kv('Длительность', duration)}${kv('Жанры', kinds.length)}
-      ${kv('Без меток', unmarked)}${kv('На проверку', review)}${kv('Готово', done)}
-      ${kv('Ответы «Да»', yes)}${kv('Ответы «Нет»', no)}</details>
-      <details class="more"><summary>Дополнительно</summary>
-      ${kv('Оптимизатор', 'AdamW · 0,001')}
-      <p>CUDA анализирует треки на видеокарте NVIDIA. На CPU то же самое идёт во много раз дольше. Результаты анализа хранятся для каждого устройства отдельно.</p>
-      <h3>Данные проекта</h3><div class="path">${esc(model.data)}</div>
-      ${state()[0] ? `<p>Перед переносом на другой диск проверьте файлы, пока доступны оригиналы. Первое чтение большой коллекции может занять время. Не закрывайте настройки до завершения.</p>
-      ${btn('transfer', 'Подготовить перенос', 'HardDrive', 'full sm')}<div id="transferStatus" role="status"></div>` : ''}</details>`,
+      `<details class="more"><summary>${tr`Сводка проекта`}</summary>
+      ${kv(tr('Всего треков'), state()[0])}${kv(tr('Длительность'), duration)}${kv(tr('Жанры'), kinds.length)}
+      ${kv(tr('Без меток'), unmarked)}${kv(tr('На проверку'), review)}${kv(tr('Готово'), done)}
+      ${kv(tr('Ответы «Да»'), yes)}${kv(tr('Ответы «Нет»'), no)}</details>
+      <details class="more"><summary>${tr`Дополнительно`}</summary>
+      ${kv(tr('Оптимизатор'), 'AdamW · ' + decimal(0.001))}
+      <p>${tr`CUDA анализирует треки на видеокарте NVIDIA. На CPU то же самое идёт во много раз дольше. Результаты анализа хранятся для каждого устройства отдельно.`}</p>
+      <h3>${tr`Данные проекта`}</h3><div class="path">${esc(model.data)}</div>
+      ${state()[0] ? `<p>${tr`Перед переносом на другой диск проверьте файлы, пока доступны оригиналы. Первое чтение большой коллекции может занять время. Не закрывайте настройки до завершения.`}</p>
+      ${btn('transfer', tr('Подготовить перенос'), 'HardDrive', 'full sm')}<div id="transferStatus" role="status"></div>` : ''}</details>`,
     'apply',
-    'Сохранить',
+    tr('Сохранить'),
   );
   $('overlay').firstElementChild.insertAdjacentHTML('beforeend',
-    `<div class="danger-zone"><strong>${ico('CircleAlert', 16)}Опасная зона</strong>
-     ${btn('cleanup', 'Удаление данных', 'Trash2', 'danger sm')}</div>`);
+    `<div class="danger-zone"><strong>${ico('CircleAlert', 16)}${tr`Опасная зона`}</strong>
+     ${btn('cleanup', tr('Удаление данных'), 'Trash2', 'danger sm')}</div>`);
+}
+async function switchLanguage(language) {
+  if (importing || picking || job.status === 'running') return notice(tr('Дождитесь завершения текущей операции'));
+  chosenLanguage = language;
+  changed(0);
+  await flush();
+  // The page builds its texts once, while it loads.
+  location.reload();
 }
 async function infer() {
   if (analyzing || !chosen() || chosen().missing || tooShort(chosen())) return;
@@ -451,7 +460,7 @@ async function infer() {
   } finally {
     analyzing = false;
     render();
-    if (task.cancelled) notice('Распознавание отменено');
+    if (task.cancelled) notice(tr('Распознавание отменено'));
   }
 }
 async function prepareTrain() {
@@ -459,14 +468,14 @@ async function prepareTrain() {
   if (page !== 'train') return;
   if (!readiness?.ready || !installed()) return notice(readiness?.message || modelText());
   popup(
-    'Запустить обучение?',
-    `<p>В запуск войдут размеченные треки (${readiness.total}) и все жанры проекта (${kinds.length}). Базовые веса MAEST останутся без изменений.</p>` +
+    tr('Запустить обучение?'),
+    `<p>${tr`В запуск войдут размеченные треки (${readiness.total}) и все жанры проекта (${kinds.length}). Базовые веса MAEST останутся без изменений.`}</p>` +
       distribution(readiness.counts) +
-      kv('Устройство MAEST', esc(modelDevice)) +
-      kv('Эпохи', epochCount) +
-      '<p>Оставьте программу открытой до завершения обучения. Вы можете продолжать разметку.</p>',
+      kv(tr('Устройство MAEST'), esc(modelDevice)) +
+      kv(tr('Эпохи'), epochCount) +
+      `<p>${tr`Оставьте программу открытой до завершения обучения. Вы можете продолжать разметку.`}</p>`,
     'confirmtrain',
-    'Запустить обучение',
+    tr('Запустить обучение'),
   );
 }
 let startingTraining = false;
@@ -575,7 +584,7 @@ function act(s) {
       return flush()
         .then(() => {
           advance(1);
-          notice('Разметка сохранена');
+          notice(tr('Разметка сохранена'));
         })
         .catch(fail);
     case 'decide':
@@ -597,10 +606,10 @@ function act(s) {
       return reloadList().catch(fail);
     case 'addgenre':
       return popup(
-        'Добавить жанр',
-        '<p>Появится ещё один выход в общей голове. Для треков без разметки по этому жанру останется «?».</p><label class="inputbox"><input id="newgenre" maxlength="80" placeholder="Название жанра" aria-label="Название жанра"></label>',
+        tr('Добавить жанр'),
+        `<p>${tr`Появится ещё один выход в общей голове. Для треков без разметки по этому жанру останется «?».`}</p><label class="inputbox"><input id="newgenre" maxlength="80" placeholder="${tr`Название жанра`}" aria-label="${tr`Название жанра`}"></label>`,
         'confirmgenre',
-        'Добавить в проект',
+        tr('Добавить в проект'),
       );
     case 'confirmgenre':
       return saveGenre(true);
@@ -628,12 +637,12 @@ function act(s) {
       $('waveSlot').innerHTML = waveform(chosen());
       return syncAudio();
     case 'clearTracks':
-      if (job.status === 'running' || startingTraining) return notice('Дождитесь окончания обучения');
+      if (job.status === 'running' || startingTraining) return notice(tr('Дождитесь окончания обучения'));
       return popup(
-        'Удалить все треки из проекта?',
-        `<p>Всего треков — <b>${state()[0]}</b>, включая скрытые фильтрами. Их разметка и заметки будут удалены без возможности отмены.</p>
-        <p>Аудиофайлы на диске, список жанров и сохранённые модели останутся.</p>
-        <div class="spread">${btn('cancel', 'Отмена')}${btn('confirmClear', 'Удалить все', 'Trash2')}</div>`,
+        tr('Удалить все треки из проекта?'),
+        `<p>${tr`Всего треков —`} <b>${state()[0]}</b>${tr`, включая скрытые фильтрами. Их разметка и заметки будут удалены без возможности отмены.`}</p>
+        <p>${tr`Аудиофайлы на диске, список жанров и сохранённые модели останутся.`}</p>
+        <div class="spread">${btn('cancel', tr('Отмена'))}${btn('confirmClear', tr('Удалить все'), 'Trash2')}</div>`,
       );
     case 'confirmClear':
       return removeData({ categories: ['tracks'] }).catch(fail);
@@ -657,23 +666,25 @@ function act(s) {
     case 'model':
       return popup(
         'MAEST Discogs-519',
-        `<p>${esc(modelText())}</p>${baseInfo()}<p>Путь к весам</p><div class="path">${esc(model.file)}</div><p>Ожидаемый SHA-256</p><div class="path">${esc(model.expected)}</div>`,
+        `<p>${esc(modelText())}</p>${baseInfo()}<p>${tr`Путь к весам`}</p><div class="path">${esc(model.file)}</div><p>${tr`Ожидаемый SHA-256`}</p><div class="path">${esc(model.expected)}</div>`,
         'cancel',
-        'Закрыть',
+        tr('Закрыть'),
       );
     case 'settings':
       return settings();
     case 'apply': {
       const n = Number($('nepochs').value);
       if (!Number.isInteger(n) || n < 1 || n > 200) {
-        $('epochError').textContent = 'Укажите целое число эпох от 1 до 200';
+        $('epochError').textContent = tr('Укажите целое число эпох от 1 до 200');
         $('nepochs').setAttribute('aria-invalid', 'true');
         return $('nepochs').focus();
       }
       headTitle = $('project').value.trim() || headTitle;
       modelDevice = $('device').value;
       epochCount = n;
+      const language = $('language').value;
       dismiss();
+      if (language !== lang) return switchLanguage(language).catch(fail);
       changed(0);
       break;
     }
@@ -683,14 +694,14 @@ function act(s) {
       return $('helpDialog').close();
     case 'shortcuts':
       return popup(
-        'Горячие клавиши',
-        kv('Справка', '<kbd>F1</kbd>') +
-          kv('Плеер', '<kbd>Пробел</kbd>') +
-          kv('Предыдущий и следующий трек', '<kbd>←</kbd> <kbd>→</kbd>') +
-          kv('Сменить ответ по жанру', '<kbd>1–9</kbd>') +
-          kv('Сохранить и дальше', '<kbd>Enter</kbd>') +
-          kv('Закрыть окно', '<kbd>Esc</kbd>') +
-          '<p>Цифры переключают ответы по кругу «?» → «Да» → «Нет» → «?».</p>',
+        tr('Горячие клавиши'),
+        kv(tr('Справка'), '<kbd>F1</kbd>') +
+          kv(tr('Плеер'), `<kbd>${tr`Пробел`}</kbd>`) +
+          kv(tr('Предыдущий и следующий трек'), '<kbd>←</kbd> <kbd>→</kbd>') +
+          kv(tr('Сменить ответ по жанру'), '<kbd>1–9</kbd>') +
+          kv(tr('Сохранить и дальше'), '<kbd>Enter</kbd>') +
+          kv(tr('Закрыть окно'), '<kbd>Esc</kbd>') +
+          `<p>${tr`Цифры переключают ответы по кругу «?» → «Да» → «Нет» → «?».`}</p>`,
         'cancel',
       );
     case 'prepare':
@@ -780,7 +791,7 @@ document.addEventListener('change', (e) => {
     el.value = '';
     if (el.id === 'folderFiles') {
       files = files.filter((file) => /\.(wav|flac|aiff?|ogg|mp3|m4a)$/i.test(file.name));
-      if (!files.length) return notice('В папке нет поддерживаемых аудиофайлов');
+      if (!files.length) return notice(tr('В папке нет поддерживаемых аудиофайлов'));
     }
     addFiles(files).catch(fail);
   }
