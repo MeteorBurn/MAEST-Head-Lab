@@ -30,7 +30,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import audio, cleanup, workflow
 from . import catalog as library
 from .audio import KEY
-from .config import DB, MODEL, MODEL_SIZE, ROOT, SHA, VERSION
+from .config import DB, LANGUAGE, MODEL, MODEL_SIZE, ROOT, SHA, VERSION
 from .dataset import canonical, fingerprint, readiness
 
 app = FastAPI(
@@ -145,7 +145,7 @@ async def local_only(request: Request, call_next):
 def index():
     page = ROOT / "frontend" / "index.html"
     with closing(connect()) as db:
-        language = library.project(db)[1].get("language", "ru")
+        language = library.project(db)[1].get("language", LANGUAGE)
     if language == "ru":
         return FileResponse(page)
     # Scripts read the language from the page before they build any text.
@@ -165,7 +165,7 @@ class Settings(BaseModel):
     title: str = Field(default="Мой проект", min_length=1, max_length=70)
     device: Literal["cpu", "cuda"] = "cpu"
     epochs: int = Field(30, ge=1, le=200)
-    language: Literal["ru", "en"] = "ru"
+    language: Literal["ru", "en"] = LANGUAGE
 
 
 class State(Settings):

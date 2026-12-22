@@ -1,5 +1,6 @@
 """Paths and public constants shared by the launcher and workers. See ../AGENTS.md."""
 
+import locale
 import os
 from pathlib import Path
 
@@ -17,3 +18,17 @@ MODEL = (
     .resolve()
 )
 VERSION = "0.8.0"
+
+
+def system_language():
+    if os.name == "nt":
+        import ctypes
+
+        # The language of Windows itself, not of regional formats. 0x19 is Russian.
+        code = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+        return "ru" if code == 0x19 else "en"
+    return "ru" if (locale.getlocale()[0] or "").lower().startswith("ru") else "en"
+
+
+# Used until the project settings store a choice. Tests fix it with the variable.
+LANGUAGE = os.getenv("HEADLAB_LANGUAGE") or system_language()

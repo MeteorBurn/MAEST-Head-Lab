@@ -12,7 +12,7 @@ Press **F1** for the built-in help. It covers every step below in more detail.
 
 1. Download `MAEST-Head-Lab-0.8.0-Windows-x64.zip` from [Releases](https://github.com/MeteorBurn/MAEST-Head-Lab/releases/latest) and extract **all** of it to a folder you can write to, for example `D:\Lab`.
 2. Double-click **MAEST Head Lab.exe**. The file is not signed, so Windows SmartScreen may show a warning on the first start.
-3. To switch to English, open **Настройки** (Settings) at the bottom of the menu, set **Язык интерфейса** to **English** and press **Сохранить**. The page reloads in English.
+3. The interface follows the language of Windows: Russian on a Russian system, English on any other. You can change it in **Settings**.
 4. Recognition and training need `data/models/discogs-maest-30s-pw-129e-519l-swa.ckpt`. If it is missing, run `GET-MODEL.cmd`. It downloads the official weights, about 329 MiB, from GitHub and verifies their SHA-256.
 5. Run `CHECK.cmd` for diagnostics. It does not start training.
 

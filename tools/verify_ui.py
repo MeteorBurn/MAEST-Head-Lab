@@ -70,6 +70,7 @@ def launched(root, checkpoint):
         os.environ,
         HEADLAB_DB=str(root / "lab.sqlite"),
         HEADLAB_MODEL=str(checkpoint or root / "none.ckpt"),
+        HEADLAB_LANGUAGE="ru",
         PYTHONIOENCODING="utf-8",
     )
     with (root / "server.log").open("w", encoding="utf8") as log:

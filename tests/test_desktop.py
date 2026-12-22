@@ -19,6 +19,7 @@ from backend.desktop import dispatch
 
 def test_desktop_files_and_ranges(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "DB", tmp_path / "lab.sqlite")
+    monkeypatch.setattr(server, "LANGUAGE", "ru")
     source = tmp_path / "Тестовый сигнал.wav"
     source.write_bytes(clip())
 

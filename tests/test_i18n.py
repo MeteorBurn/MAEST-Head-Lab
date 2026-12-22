@@ -4,6 +4,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "frontend"
 RUSSIAN = re.compile("[А-Яа-яЁё]")
@@ -153,6 +155,10 @@ def test_page_follows_the_project_language(tmp_path, monkeypatch):
     from backend import app as module
 
     monkeypatch.setattr(module, "DB", tmp_path / "test.sqlite")
+    # An untouched project follows Windows, a saved choice does not.
+    monkeypatch.setattr(module, "LANGUAGE", "en")
+    assert '<html lang="en">' in TestClient(module.app).get("/").text
+    monkeypatch.setattr(module, "LANGUAGE", "ru")
     api = TestClient(module.app)
     page = api.get("/")
     assert '<html lang="ru">' in page.text
@@ -160,6 +166,30 @@ def test_page_follows_the_project_language(tmp_path, monkeypatch):
     change = {"genres": [], "language": "en"}
     assert api.patch("/api/state", json=change, headers={"If-Match": tag}).is_success
     assert '<html lang="en">' in api.get("/").text
+
+
+def test_language_of_windows(monkeypatch):
+    import ctypes
+
+    from backend.config import system_language
+
+    if not hasattr(ctypes, "windll"):
+        pytest.skip("Windows only")
+    for code, expected in [(0x0419, "ru"), (0x0409, "en"), (0x0407, "en")]:
+        monkeypatch.setattr(
+            ctypes.windll.kernel32, "GetUserDefaultUILanguage", lambda code=code: code
+        )
+        assert system_language() == expected
+
+
+def test_unknown_language_is_rejected(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend import app as module
+
+    monkeypatch.setattr(module, "DB", tmp_path / "test.sqlite")
+    api = TestClient(module.app)
+    change = {"genres": []}
     tag = api.get("/api/state").headers["etag"]
     change["language"] = "de"
     assert (

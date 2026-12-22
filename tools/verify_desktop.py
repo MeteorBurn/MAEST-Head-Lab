@@ -75,6 +75,7 @@ def verify(tmp, checkpoint):
         HEADLAB_DB=str(tmp / "lab.sqlite"),
         HEADLAB_MODEL=str(checkpoint or tmp / "absent.ckpt"),
         HEADLAB_ALLOW_TEST_TRAINING="0",
+        HEADLAB_LANGUAGE="ru",
     )
     (tmp / "desktop-test.marker").touch()
     modes = ["start", "restart"]
