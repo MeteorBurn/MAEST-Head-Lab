@@ -1,82 +1,64 @@
 # MAEST Head Lab 0.8.0
 
-[English](README.en.md)
+[Русский](README.ru.md)
 
-Локальная разметка треков и обучение одной подключаемой головы для нескольких собственных жанров. Базовая MAEST Discogs-519 остаётся неизменной. Интерфейс на русском и английском, данные хранятся в SQLite рядом с приложением.
+Label your tracks and train one portable head for several genres of your own. The base MAEST Discogs-519 stays unchanged. The interface comes in Russian and English, and data is stored in SQLite next to the app.
 
-Работа идёт кругами. MAEST один раз анализирует вашу коллекцию. Вы отмечаете, какие треки подходят жанру, и обучаете голову. Программа находит похожие треки среди остальных. Вы слушаете кандидатов, исправляете ошибки и обучаете снова.
+You work in rounds. MAEST analyses your collection once. You mark which tracks fit a genre and train a head. The app finds similar tracks among the rest. You listen to the candidates, correct mistakes and train again.
 
-Внизу бокового меню под «Настройками» выберите **Справка** или нажмите **F1**. Вкладка «С чего начать» проведёт вас от первого жанра до обучения. В «Частых вопросах» можно разобраться, почему кнопка обучения недоступна или новый жанр пока не появился в результатах. Чтобы вернуться к работе, нажмите **Esc**.
+Press **F1** for the built-in help. It covers every step below in more detail.
 
-## Запуск на Windows 10 или 11 x64
+## Start on Windows 10 or 11 x64
 
-1. Извлеките **всё** содержимое архива Windows в папку с правом записи, например `D:\Lab`. Сохраните вместе `MAEST Head Lab.exe`, `lab.py` и каталоги `win-x64`, `runtime`, `frontend`, `backend` и `ml`.
-2. Дважды щёлкните **MAEST Head Lab.exe**. Появится отдельное окно Windows. Повторный запуск для той же базы вернёт уже открытое окно. Для выхода закройте окно крестиком. Файл `START.cmd` также запускает EXE.
-3. Сразу можно создавать жанры, импортировать треки и сохранять разметку. Для этой части интернет и веса MAEST не требуются.
-4. Для распознавания нужен файл `data/models/discogs-maest-30s-pw-129e-519l-swa.ckpt`. Если он уже на месте, переходите к диагностике. Если файла нет, запустите `GET-MODEL.cmd`. Он скачает с GitHub официальные веса объёмом около 329 МиБ и проверит SHA-256. Если приложение уже открыто, нажмите «Обновить состояние» в разделе «Распознавание».
-5. Запустите `CHECK.cmd` для диагностики. Он проверяет зависимости, запись в SQLite, декодирование аудио и файлы головы. При наличии весов дополнительно проверяет выход MAEST на секунде тишины. Обучение не запускается.
+1. Download `MAEST-Head-Lab-0.8.0-Windows-x64.zip` from [Releases](https://github.com/MeteorBurn/MAEST-Head-Lab/releases/latest) and extract **all** of it to a folder you can write to, for example `D:\Lab`.
+2. Double-click **MAEST Head Lab.exe**. The file is not signed, so Windows SmartScreen may show a warning on the first start.
+3. To switch to English, open **Настройки** (Settings) at the bottom of the menu, set **Язык интерфейса** to **English** and press **Сохранить**. The page reloads in English.
+4. Recognition and training need `data/models/discogs-maest-30s-pw-129e-519l-swa.ckpt`. If it is missing, run `GET-MODEL.cmd`. It downloads the official weights, about 329 MiB, from GitHub and verifies their SHA-256.
+5. Run `CHECK.cmd` for diagnostics. It does not start training.
 
-### Видеокарта NVIDIA
+The app needs .NET Framework 4.8 and the Microsoft Edge WebView2 Runtime.
 
-На видеокарте анализ идёт во много раз быстрее. На RTX 3090 трек занимает около 0,5 секунды, на процессоре i9-10900K около 15 секунд. Переносимая сборка рассчитана на процессор. Для видеокарты создайте в папке программы окружение на Python 3.12 x64
+### NVIDIA GPU
+
+A GPU is many times faster. An RTX 3090 takes about 0.5 seconds per track, an i9-10900K about 15 seconds. The portable build targets the CPU. For a GPU, create an environment on Python 3.12 x64 in the app folder
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-PyTorch с CUDA занимает около 3 ГБ. Если есть `.venv`, программа использует его вместо `runtime`. В «Настройках» выберите устройство **CUDA**. Там же переключается язык интерфейса, русский или английский. `CHECK.cmd` покажет, видна ли видеокарта.
+PyTorch with CUDA takes about 3 GB. The app prefers `.venv` over `runtime`. Choose the **CUDA** device in Settings.
 
-В переносимую сборку входят Python 3.12 x64, PyTorch CPU, maest-infer и библиотеки окна. Используются системные .NET Framework 4.8 и Microsoft Edge WebView2 Runtime. Для распаковки с весами оставьте около 1,5 ГБ плюс место для разметки и результатов анализа. Оригиналы остаются на месте.
+## Teach the app a genre
 
-## Как добавить свои жанры
+1. In **Genres** create one or more genres.
+2. Press **Add tracks** or **Add folder**. WAV, FLAC, AIFF, OGG, MP3 and M4A files up to 512 MiB are supported. The app stores the path and never copies or changes the music.
+3. In **Labelling** answer “Yes” or “No”. Leave “?” if you are unsure, training skips it. Each genre needs at least three “Yes” and three “No” answers.
+4. In **Training** press **Train head**. The app first holds out about 30% of the labels to choose thresholds and measure quality. The final head is then trained on all labels.
+5. In **Candidates** analyse all tracks or a given number. You can stop at any time, finished tracks are saved.
+6. Listen to the candidates and answer right in the list. **Most similar** helps you find music, **Uncertain** teaches the model the most.
+7. Train again. No new analysis is needed, not even for a new genre.
+8. In **Head export** download a ZIP with `custom-head.safetensors` and `custom-head.json`. It holds all your genres and no audio.
 
-1. В разделе **Жанры** создайте два или три собственных названия. Добавление жанра ставит «?» на старых треках. Переименование переносит ответы.
-2. В EXE нажмите **Добавить треки**, **Выбрать файлы** или **Добавьте треки** в «Начале работы». В окне Windows выделите файлы с Ctrl или Shift и нажмите **Открыть**. Для всей папки нажмите **Добавить папку** слева, откройте нужный каталог и нажмите **Выбрать папку**. Подпапки тоже попадут в выборку. Перетаскивание отключено. Поддерживаются WAV, FLAC, AIFF, OGG, MP3 и M4A до 512 МиБ. Программа запоминает путь к оригиналу и не копирует музыку. Разметку можно начать, пока добавляются остальные файлы.
-3. В **Разметке** выберите жанр в заголовке последнего столбца и ставьте метки прямо в строках треков. «Да» означает, что трек подходит, «Нет» — что вы уверены в обратном. Если сомневаетесь, оставьте «?». Модель пропускает такие ответы. Чтобы разметить один трек по всем жанрам, нажмите его название и откройте вкладку **Жанры**. Несколько «Да» у одного трека допустимы.
-4. Откройте **Обучение**. Для каждого жанра нужны минимум три «Да» и три «Нет». Это условие запуска, а качество зависит от количества и разнообразия примеров. Нажмите **Обучить голову** и подтвердите. Веса MAEST заморожены, обучается линейная голова. Сначала программа откладывает около 30% меток, подбирает пороги и считает метрики. Затем итоговая голова обучается на всех метках. При изменении разметки в процессе используется снимок на момент старта.
-5. Откройте **Кандидаты**. Укажите, сколько треков проанализировать, или оставьте поле пустым, чтобы взять все. Сначала обрабатываются размеченные треки, затем случайные из остальных. Анализ можно остановить или закрыть окно, готовые треки сохранятся. Обучать можно и до анализа всей коллекции. Недостающие размеченные треки программа обработает сама.
-6. Слушайте кандидатов и ставьте «Да» или «Нет» прямо в списке. **Самые похожие** помогают найти музыку, **Сомнительные** лучше всего учат модель. Размеченные треки из списка уходят. Справа видно, сколько ответов «Да» вы подтвердили.
-7. Обучите голову снова. Повторный анализ не нужен. Новый жанр тоже не требует повторного анализа, только меток.
-8. В **Распознавании** можно проверить один трек. Выберите его и нажмите «Распознать жанры». Если подключены головы, выберите нужную или «Только MAEST · 519 классов». В интерфейсе видны десять лучших базовых оценок. В JSON доступны все оценки.
-9. В **Экспорте головы** скачайте ZIP с `custom-head.safetensors` и `custom-head.json`. Это одна пара файлов для всех собственных жанров. Для переноса на другой компьютер откройте там «Экспорт головы» → «Подключить ZIP». Аудио и история эксперимента в такой ZIP не входят. Отчёты скачиваются отдельно.
+A track can fit several genres. “Yes” for one genre never means “No” for another.
 
-У каждого жанра свои ответы и свой порог. Трек может подходить нескольким жанрам сразу. «Да» в одном жанре не означает «Нет» в другом.
+Metrics come from randomly held-out tracks. These may include other works by artists used in training, so results on new music are usually lower. Rely on the share of candidates you confirm.
 
-Кнопка слева от названия воспроизводит трек. Плеер закреплён внизу «Разметки», «Кандидатов» и «Распознавания». Для перемотки нажмите на волну. Ответ в другой строке не переключает воспроизведение.
+## Data
 
-Поиск идёт по всей коллекции, включая страницы, которые вы ещё не открывали. Можно искать часть названия, артиста или подтверждённый жанр. В «Жанрах» листайте страницы примеров. В «Распознавании» найдите трек через поле над списком и выберите его. Пока вы ищете, звучащий трек остаётся выбранным.
+- `data/lab.sqlite` holds genres, labels, notes, candidate scores and settings.
+- `data/links` holds paths to the originals. `data/features` holds analysis results, about 75 KB per track, separately for CPU and CUDA.
+- `data/runs` holds trained heads and reports.
+- Before you move a project, use **Settings → Advanced → Prepare transfer** while the originals are available. Then close the app and copy the whole `data` folder.
 
-Вверху «Разметки» показано, по скольким трекам вы уже ответили на все вопросы. В **Настройках** раскройте **Сводку проекта**, чтобы увидеть длительность коллекции и число ответов по всем жанрам. В разделе **Дополнительно** указан путь к данным. Формат аудио, частоту и разрядность смотрите на вкладке **Сведения** у выбранного трека.
+Files that libsndfile cannot open go through FFmpeg, which skips damaged parts. If that fails too, the track is listed in Candidates and the analysis continues.
 
-Верхняя кнопка «Отменить импорт» останавливает добавление. Уже добавленные треки остаются в проекте. «Отменить анализ» останавливает распознавание. Форму сигнала программа строит по запросу для выбранного трека. Её расчёт тоже можно отменить и повторить. Окно можно закрыть во время этих операций. При закрытии программа сохраняет готовые изменения.
+## Development
 
-Для распознавания и обучения подходят записи длительностью от 0,5 секунды. Более короткие записи можно импортировать и прослушивать. Чтобы исключить такую запись из обучения, оставьте «?» по всем жанрам.
+Technical documents are in Russian: [build and checks](docs/development.md) · [technical contract](docs/contract.md) · [verification record](docs/verification.md). Project rules are in [AGENTS.md](AGENTS.md).
 
-## Хранение и перенос
+The app opens no browser and listens on no network port.
 
-- `data/lab.sqlite` хранит жанры, метки, названия, заметки, оценки кандидатов и настройки проекта. При первом запуске старая база автоматически переводится на построчное хранение. Снимок исходных данных остаётся в таблице `legacy_state`. Первый запуск большой старой базы может занять больше времени из-за построения индексов. Старую версию программы с обновлённой базой не используйте.
-- `data/links` содержит пути к выбранным оригиналам, сведения о файлах и их формате. Папки `metadata` и `features` содержат вычисленные данные. Результат анализа занимает около 75 КБ на трек, для 45 000 треков это примерно 3,4 ГБ. Для CPU и CUDA он хранится отдельно. Плеер читает оригинал, при необходимости преобразуя нужный фрагмент в PCM в памяти. Старая папка `data/audio` по-прежнему читается, если она есть.
-- `data/runs` содержит отдельные каталоги запусков, веса, описания и отчёты. В `data/models` лежат исходные веса.
-- Перед переносом **всего проекта** откройте **Настройки → Дополнительно → Подготовить перенос** на исходном компьютере. Дождитесь окончания проверки, пока доступны оригиналы. Проверку можно остановить и запустить снова, готовые суммы сохраняются. Затем закройте программу, скопируйте `data` целиком и отдельно перенесите неизменённые оригиналы. Откройте копию проекта и заново добавьте папку с треками, если изменились пути или диск. Для файла без полной контрольной суммы может потребоваться доступ к старому оригиналу. При обновлении с v0.6 работайте с копией папки.
-- «Скачать разметку» сохраняет справочную копию JSON без аудио. Если запись не удалась, но база читается, экспорт учитывает правки из окна. При конфликте в `MAEST-annotations.json` остаётся версия из базы, а отдельный раздел `local_changes` содержит правки из окна и идентификаторы жанров. Если чтение базы невозможно, `MAEST-changes.json` содержит только локальные изменения. Эти файлы позволяют сверить ответы вручную. Для восстановления всего проекта нужна папка `data`.
-- Плеер помнит последние 128 позиций прослушивания при переходах между страницами и поиске в текущем сеансе. После закрытия приложения позиции сбрасываются.
+## License
 
-## Если запуск не удался
-
-- Если не хватает `runtime` или `win-x64`, проверьте, что архив Windows распакован полностью. Если отсутствует системный WebView2 Runtime, установите [Microsoft Edge WebView2 Runtime Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/).
-- Если Windows сообщает о недостающей DLL, запустите `CHECK.cmd`. Для ошибки с Microsoft Visual C++ используйте [официальный пакет x64 от Microsoft](https://aka.ms/vs/17/release/vc_redist.x64.exe). Установку компонентов Windows приложение само не выполняет.
-- При недоступности GitHub можно поместить ранее проверенный [файл модели](https://github.com/palonso/MAEST/releases/download/v0.0.0-beta/discogs-maest-30s-pw-129e-519l-swa.ckpt) в `data/models` с исходным именем и повторить диагностику. Хэш приведён в [контракте](docs/contract.md). Уже существующий файл с неверным хэшем загрузчик не перезаписывает.
-- В переносимой сборке оставьте CPU. Для CUDA нужен `.venv`, см. раздел о видеокарте.
-- Если `soundfile` не открывает запись, программа пробует FFmpeg и пропускает повреждённые фрагменты. Если не помогло и это, трек попадает в список «Не удалось прочитать» в «Кандидатах», а анализ продолжается.
-- При отсутствии музыки можно выполнить диагностику и создать пустой проект. Приложение не содержит готовой обученной головы или примеров музыкальных файлов.
-
-## Разработчикам
-
-[Исходники и сборка](docs/development.md) · [Технический контракт](docs/contract.md) · [Проверки](docs/verification.md) · [AGENTS.md](AGENTS.md)
-
-EXE показывает исходный интерфейс во встроенном WebView2 с отдельным временным профилем. Данные передаются процессу Python через каналы ввода и вывода. Приложение не открывает браузер и не слушает сетевой порт. Загрузка базовой модели запускается отдельной командой.
-
-## Лицензия
-
-Код проекта распространяется по [GNU AGPL 3.0](LICENSE). Та же лицензия у библиотеки `maest-infer`, через которую работает MAEST. Веса MAEST в репозиторий не входят и скачиваются отдельно на условиях их авторов. Лицензии FFmpeg и PyAV лежат в [libs/ffmpeg/licenses](libs/ffmpeg/licenses), шрифта и иконок — в [frontend/NOTICES.txt](frontend/NOTICES.txt).
+The project code is licensed under the [GNU AGPL 3.0](LICENSE), like the `maest-infer` library that runs MAEST. The MAEST weights are not part of this repository and are downloaded separately under their authors' terms. Licenses of FFmpeg and PyAV are in [libs/ffmpeg/licenses](libs/ffmpeg/licenses), those of the font and icons in [frontend/NOTICES.txt](frontend/NOTICES.txt).

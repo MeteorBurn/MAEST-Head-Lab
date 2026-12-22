@@ -178,5 +178,10 @@
     "file": "torchaudio-2.8.0+cpu-cp312-cp312-win_amd64.whl",
     "sha256": "9b302192b570657c1cc787a4d487ae4bbb7f2aab1c01b1fcc46757e7f86f391e",
     "target": "mlpkgs"
+  },
+  {
+    "file": "av-19.0.2-1audio-cp312-abi3-win_amd64.whl",
+    "sha256": "860fea970611d945ded1ce90d2f299b98c07a78c1366805a2b78574e2af13a10",
+    "target": "pkgs"
   }
 ]

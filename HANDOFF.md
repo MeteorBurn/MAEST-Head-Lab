@@ -8,7 +8,7 @@ Open `MAEST Head Lab.exe` on Windows. The native window hosts the original inter
 
 ## Local Windows verification
 
-Version 0.8 was checked in `.venv` with Torch 2.11.0+cu130 on an RTX 3090. The portable CPU archive has not been rebuilt for 0.8. For 0.7 the embedded Windows CPU runtime passed diagnostics, the offline suite without fitting, the desktop form tests and separate Chromium checks with temporary SQLite projects. A verified local copy of the official checkpoint is in `data/models` on this installation. The build script excludes `data` from archives. See [verification](docs/verification.md) for the signals and limits of these checks.
+Version 0.8 was checked in `.venv` with Torch 2.11.0+cu130 on an RTX 3090. The portable CPU archive passed diagnostics and a pipe session with import, analysis and recognition. For 0.7 the embedded Windows CPU runtime passed diagnostics, the offline suite without fitting, the desktop form tests and separate Chromium checks with temporary SQLite projects. A verified local copy of the official checkpoint is in `data/models` on this installation. The build script excludes `data` from archives. See [verification](docs/verification.md) for the signals and limits of these checks.
 
 Physical audio output and trained classifier quality remain untested. Run training only after approval and suitable coverage.
 

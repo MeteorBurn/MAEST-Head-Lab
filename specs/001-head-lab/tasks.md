@@ -11,7 +11,7 @@
 - [ ] With explicit approval, test fitting and evaluate user-labelled tracks.
 - [x] Verify CUDA inference, library analysis, cancellation and resume on real recordings.
 - [x] Replace group splits with random splits and add candidates per genre.
-- [ ] Rebuild and check the portable CPU archive for 0.8.
+- [x] Rebuild and check the portable CPU archive for 0.8.
 
 Spec Kit templates are optional. This directory is maintained manually.
 
