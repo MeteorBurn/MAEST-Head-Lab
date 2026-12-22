@@ -11,6 +11,9 @@ let revision,
 let currentKey = '',
   playingPCM = false;
 const audio = $('player');
+const desktopHost = !!window.chrome?.webview;
+if (!desktopHost) document.body.append($('browserPickers').content);
+$('browserPickers').remove();
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, opts);
   if (!r.ok) {
@@ -18,7 +21,7 @@ async function api(path, opts = {}) {
     const reason = typeof problem.detail === 'string' ? problem.detail : `Ошибка запроса (${r.status})`;
     throw Object.assign(new Error(reason), { code: r.status });
   }
-  if (path === 'state') revision = r.headers.get('etag');
+  if (path === 'state' && opts.method === 'PATCH') revision = r.headers.get('etag');
   return r.json();
 }
 const jsonPost = (path, obj) =>
@@ -30,24 +33,11 @@ const jsonPost = (path, obj) =>
 function fail(error) {
   const bar = $('failure');
   bar.hidden = false;
-  bar.innerHTML = `<span>${esc(error.message || error)}</span><div class="row">${blocked ? btn('backup', 'Скачать разметку', '', 'sm') : ''}${!loaded || blocked ? btn('reload', 'Обновить', '', 'sm') : dirty ? btn('retry', 'Повторить', '', 'sm') : ''}${sq('hideerror', 'X', 'Закрыть')}</div>`;
+  bar.innerHTML = `<span>${esc(error.message || error)}</span><div class="row">${blocked || dirty ? btn('backup', 'Скачать разметку', '', 'sm') : ''}${!loaded || blocked ? btn('reload', 'Обновить', '', 'sm') : dirty ? btn('retry', 'Повторить', '', 'sm') : ''}${sq('hideerror', 'X', 'Закрыть')}</div>`;
 }
 function setPhase(label) {
   phase = label;
   if ($('phase')) $('phase').textContent = phase;
-}
-function snapshot() {
-  const map = (fn) => Object.fromEntries(items.map((t) => [t.key, fn(t)]));
-  return {
-    title: headTitle,
-    genres: kinds,
-    device: modelDevice.toLowerCase(),
-    epochs: epochCount,
-    annotations: map((t) => Object.fromEntries(kinds.map((k, i) => [k, t.marks[i]]))),
-    names: map((t) => t.name),
-    groups: map((t) => t.group),
-    notes: map((t) => t.note),
-  };
 }
 function downloadJSON(value, name) {
   const a = document.createElement('a');
@@ -56,37 +46,13 @@ function downloadJSON(value, name) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
-function flush() {
-  clearTimeout(saveTimer);
-  if (blocked) return Promise.reject(new Error('Есть конфликт изменений. Скачайте копию перед обновлением.'));
-  if (saveTask) return saveTask.then(() => (dirty ? flush() : undefined));
-  if (!dirty) return Promise.resolve();
-  const body = JSON.stringify(snapshot());
-  dirty = false;
-  saveTask = api('state', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'If-Match': revision },
-    body,
-  })
-    .then(() => {
-      if (!dirty) setPhase('Сохранено');
-    })
-    .catch((err) => {
-      dirty = true;
-      blocked = err.code === 409;
-      setPhase('Не сохранено');
-      throw err;
-    })
-    .finally(() => (saveTask = null));
-  return saveTask;
-}
 function changed(delay = 70) {
   dirty = true;
   setPhase('Сохраняю…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => flush().catch(fail), delay);
 }
-function trackObject(key, name, info = {}, doc = {}) {
+function trackObject(key, name, info = {}) {
   const stem = name.replace(/\.[a-zA-Z0-9]{1,6}$/, '');
   const parts = stem.split(/\s+[-–—]\s+/);
   const artist = parts.length > 1 ? parts.shift() : '';
@@ -96,13 +62,7 @@ function trackObject(key, name, info = {}, doc = {}) {
     name,
     artist,
     title,
-    id: items.length,
-    group: doc.groups?.[key] ?? artist,
-    note: doc.notes?.[key] || '',
-    marks: kinds.map((k) => {
-      const v = doc.annotations?.[key]?.[k];
-      return ['yes', 'no'].includes(v) ? v : 'unknown';
-    }),
+    group: artist,
     pos: 0,
     duration: info.duration || 0,
     missing: !!info.missing,
@@ -112,31 +72,10 @@ function trackObject(key, name, info = {}, doc = {}) {
     depth: info.subtype?.startsWith('PCM_') ? info.subtype.slice(4) + ' бит' : info.subtype || '',
   };
 }
-async function refreshGroups() {
-  await flush();
-  const revisionAtRequest = revision;
-  const counts = await api('groups');
-  if (page !== 'genres' || revision !== revisionAtRequest) return;
-  positiveGroups = counts;
-  if ($('yesGroups')) $('yesGroups').textContent = counts[kinds[gsel]];
-}
-async function boot() {
-  const [doc, status, info] = await Promise.all([api('state'), api('status'), api('catalog')]);
-  kinds.push(...doc.genres);
-  headTitle = doc.title || 'Мой проект';
-  modelDevice = doc.device?.toUpperCase() || 'CPU';
-  epochCount = doc.epochs || 30;
-  Object.entries(doc.names || {}).forEach(([k, n]) => items.push(trackObject(k, n, info[k], doc)));
-  ({ model, runs, job } = status);
-  loaded = true;
-  setPhase('Локально');
-  render(true);
-  if (job.status === 'running') schedule();
-}
 async function syncStatus(id) {
   const seq = ++statusCounter;
   await flush();
-  const [status, check] = await Promise.all([api('status'), page === 'train' ? api('ready') : null]);
+  const [status, check] = await Promise.all([api('status'), page === 'train' ? api('ready?summary=true') : null]);
   if (seq !== statusCounter) return;
   ({ model, runs, job } = status);
   readiness = check;
@@ -173,66 +112,154 @@ function schedule() {
     }
   }, 1100);
 }
+let waveTask = null, transfer = null;
+function cancelTask(task) {
+  if (!task || task.cancelled) return;
+  task.cancelled = true;
+  if (task.cancel) return task.cancel();
+  // A portion already submitted to SQLite finishes as one transaction.
+  if (task === importing && importToken) return;
+  api('cancel/' + task.id, { method: 'POST' }).catch(fail);
+}
+function stopWork() {
+  cancelTask(importing);
+  cancelTask(analyzing);
+  cancelTask(waveTask);
+  cancelTask(transfer);
+}
+async function attached(data) {
+  result = null;
+  await syncStatus(data.id);
+  notice('Голова подключена. Разметка проекта сохранена.');
+}
+let picking = false;
+async function chooseLocal(action) {
+  if (picking) return;
+  if (!desktopHost) return $({ import: 'files', folder: 'folderFiles', attach: 'headUpload' }[action]).click();
+  picking = true;
+  let data, scan;
+  try {
+    data = await window.pickLocal(action, (cancel) => {
+      scan = { cancel, cancelled: false };
+      importing = scan;
+      mobileMenu = false;
+      render();
+    });
+  } finally {
+    picking = false;
+    if (scan) {
+      importing = false;
+      if (scan.cancelled || !data?.length) render();
+    }
+  }
+  if (scan?.cancelled) {
+    if (data?.length) window.releaseLocal(data.selection ?? data[0].selection);
+    return notice('Импорт остановлен');
+  }
+  if (!data) return;
+  if (action === 'attach') return attached(data);
+  if (!data.length) return notice('В папке нет поддерживаемых аудиофайлов');
+  try {
+    await addFiles(data);
+  } finally {
+    window.releaseLocal(data.selection ?? data[0].selection);
+  }
+}
 async function addFiles(files) {
   if (!loaded || blocked || importing || !files.length) return;
-  importing = true;
+  if (!window.linkAudio) throw new Error('Для доступа к оригиналам откройте MAEST Head Lab.exe.');
+  const batch = { id: 'import', cancelled: false };
+  importing = batch;
+  mobileMenu = false;
   pause();
   render();
-  let added = 0,
-    seen = 0,
-    first,
-    errors = [];
+  let added = 0, seen = 0, errors = 0, lastUpdate = 0;
+  const messages = [];
   try {
-    for (const [i, f] of files.entries()) {
+    for (let i = 0; i < files.length && !batch.cancelled;) {
+      const count = Math.min(files.length - i, i === 0 ? 1 : files.selection ? 256 : 32);
+      const part = files.selection ? { selection: files.selection, offset: i, count } : files.slice(i, i + count);
       setPhase(`Импорт ${i + 1}/${files.length}`);
-      try {
-        const { id, info } = await api('audio', { method: 'PUT', body: f });
-        const prior = items.find((t) => t.key === id);
-        if (prior) {
-          if (prior.missing) {
-            const t = trackObject(id, prior.name, info, snapshot());
-            t.id = prior.id;
-            items[prior.id] = t;
-            currentKey = '';
-            first ??= t.id;
-          }
-          seen++;
+      const results = await window.linkAudio(part);
+      if (batch.cancelled) break;
+      const records = [];
+      for (const [j, { id, info, error, name = part[j]?.name }] of results.entries()) {
+        if (error) {
+          errors++;
+          if (messages.length < 3) messages.push(name + ' · ' + error);
           continue;
         }
-        const track = trackObject(id, f.name, info);
-        first ??= track.id;
-        delete track.peaks;
-        items.push(track);
-        added++;
-        dirty = true;
-      } catch (err) {
-        errors.push(f.name + ' · ' + err.message);
+        const { key, group, duration } = trackObject(id, name, info);
+        records.push({ key, name, group, duration });
       }
-      if ((i + 1) % 10 === 0) await flush();
+      i += count;
+      if (!records.length) continue;
+      while (saveTask || dirty) await flush();
+      if (batch.cancelled) break;
+      additions = records;
+      importToken = results[0].batch ?? null;
+      dirty = true;
+      const result = await flush();
+      added += result.added;
+      seen += records.length - result.added;
+      if (!batch.shown && result.first != null) {
+        batch.shown = true;
+        page = 'annotate';
+        filter = step = tab = 0;
+        query = '';
+        right = true;
+        await reloadList({ anchor: result.first, pick: true, reset: true });
+        lastUpdate = performance.now();
+      } else if (performance.now() - lastUpdate > 500 && !document.activeElement.matches('input,textarea,select')) {
+        lastUpdate = performance.now();
+        if (page === 'annotate' && items.length < pageSize) await reloadList();
+        else {
+          if (page === 'annotate' && !filter && !query) matches = state()[0];
+          render();
+        }
+      }
     }
-    await flush();
+    if (!dirty && !blocked) await reloadList();
+  } catch (error) {
+    if (!batch.cancelled || dirty) throw error;
   } finally {
     importing = false;
     if (!dirty) setPhase('Локально');
     render();
   }
-  if (first != null) {
-    index = first;
-    go('annotate');
-  }
-  notice(`Добавлено ${added} · повторов ${seen} · ошибок ${errors.length}`);
-  if (errors.length) fail(new Error(errors.slice(0, 3).join(' / ')));
+  notice(`${batch.cancelled ? 'Импорт остановлен. ' : ''}Добавлено ${added} · повторов ${seen} · ошибок ${errors}`);
+  if (errors) fail(new Error(messages.join(' / ')));
 }
 function pause() {
   audio.pause();
   playing = false;
 }
+function setVolume(value) {
+  const wasMuted = !volume;
+  volume = value;
+  audio.volume = volume / 100;
+  $('vol').value = volume;
+  $('vol').style.setProperty('--vol', volume + '%');
+  if (wasMuted !== !volume) {
+    $('playerBar').querySelector('[data-act="mute"]').innerHTML = ico(volume ? 'Volume2' : 'VolumeX', 18);
+  }
+}
 function updatePlay() {
   const node = document.querySelector('[data-act="play"]');
   if (node) node.innerHTML = ico(playing ? 'Pause' : 'Play', 17, 'fill');
+  const row = document.querySelector(`[data-act="listen:${index}"]`);
+  if (row) {
+    row.innerHTML = ico(playing ? 'Pause' : 'Play', 13, 'fill');
+    row.title = playing ? 'Пауза' : 'Воспроизвести';
+    row.setAttribute('aria-label', row.title + ' · ' + row.closest('tr').cells[1].title);
+  }
 }
 function syncAudio() {
   const t = chosen();
+  if (waveTask && (waveTask.track !== t || !['annotate', 'analyze'].includes(page))) {
+    cancelTask(waveTask);
+    waveTask = null;
+  }
   if (!t || !['annotate', 'analyze'].includes(page) || t.missing) {
     pause();
     return;
@@ -247,10 +274,12 @@ function syncAudio() {
     if (t.pos > 0) audio.currentTime = t.pos;
     updatePlay();
   }
-  if (!t.peaks && !t.loading) {
-    t.loading = true;
-    api(`audio/${t.key}/info`)
+  if (!t.peaks && !waveTask && !t.skipWave) {
+    const task = { id: crypto.randomUUID(), track: t };
+    waveTask = task;
+    api(`audio/${t.key}/info?task=${task.id}`)
       .then((info) => {
+        if (task.cancelled) return;
         t.peaks = info.peaks;
         if (t === chosen() && $('loadingWave')) {
           $('loadingWave').outerHTML = waveform(t);
@@ -258,20 +287,31 @@ function syncAudio() {
         }
       })
       .catch((err) => {
-        if (t === chosen()) fail(err);
+        if (t === chosen() && !task.cancelled) {
+          t.skipWave = true;
+          if ($('loadingWave')) $('loadingWave').outerHTML = waveform(t);
+          fail(err);
+        }
       })
-      .finally(() => (t.loading = false));
+      .finally(() => { if (waveTask === task) waveTask = null; });
   }
+}
+function rememberPosition(t, seconds) {
+  t.pos = seconds;
+  positions.delete(t.key);
+  if (seconds > 0 && seconds < t.duration) positions.set(t.key, seconds);
+  if (positions.size > 128) positions.delete(positions.keys().next().value);
 }
 function seek(sec) {
   const t = chosen();
   if (!t || !t.duration) return;
-  t.pos = Math.max(0, Math.min(t.duration, sec));
+  rememberPosition(t, Math.max(0, Math.min(t.duration, sec)));
   audio.currentTime = t.pos;
   refreshTime();
 }
 async function play() {
   if (!chosen() || chosen().missing) return;
+  manualSelection++;
   if (!audio.paused) {
     pause();
     return;
@@ -284,7 +324,7 @@ async function play() {
 }
 audio.addEventListener('timeupdate', () => {
   if (currentKey === chosen()?.key) {
-    chosen().pos = audio.currentTime;
+    rememberPosition(chosen(), audio.currentTime);
     refreshTime();
   }
 });
@@ -321,40 +361,95 @@ function saveGenre(fresh) {
   if (fresh) {
     kinds.push(value);
     gsel = kinds.length - 1;
-    items.forEach((t) => t.marks.push('unknown'));
+    for (const track of new Set([...items, selected])) track?.marks.push('unknown');
+    stats.genres.push([0, 0]);
+    stats.genre_ids.push(crypto.randomUUID());
+    stats.counts[2] += stats.counts[3];
+    stats.counts[3] = 0;
     showMark = 2;
   } else kinds[gsel] = value;
   changed(0);
   dismiss();
   go('genres');
 }
+async function prepareTransfer() {
+  const button = $('overlay').querySelector('[data-act="transfer"]');
+  const status = $('transferStatus');
+  if (transfer) {
+    cancelTask(transfer);
+    return;
+  }
+  const task = { id: 'transfer', cancelled: false };
+  const total = state()[0];
+  transfer = task;
+  button.textContent = 'Остановить проверку';
+  let offset = 0, missing = 0;
+  try {
+    await flush();
+    while (!task.cancelled && offset < total) {
+      status.textContent = `Проверено ${offset} из ${total}`;
+      const batch = await api('prepare-transfer?offset=' + offset, { method: 'POST' });
+      if (!batch.processed) break;
+      offset += batch.processed;
+      missing += batch.missing;
+    }
+    status.textContent = `Подготовлено ${offset - missing} из ${total}. Ошибок: ${missing}.`;
+  } catch (error) {
+    if (!task.cancelled) status.textContent = error.message;
+  } finally {
+    if (task.cancelled) status.textContent = 'Проверка остановлена. Готовые результаты сохранены.';
+    transfer = null;
+    button.textContent = 'Подготовить перенос';
+  }
+}
 function settings() {
+  const [, unmarked, review, done] = state();
+  const [yes, no] = stats.genres.reduce(([y, n], [a, b]) => [y + a, n + b], [0, 0]);
+  const seconds = stats.seconds;
+  const duration = seconds < 3600 ? mm(seconds) : `${Math.floor(seconds / 3600)} ч ${fmt(Math.floor(seconds / 60) % 60)} мин`;
   popup(
     'Настройки проекта',
     `<div class="simple-row">Название проекта<label class="inputbox"><input id="project" maxlength="70" value="${esc(headTitle)}" aria-label="Название проекта"></label>
  Устройство для MAEST<label class="inputbox"><select id="device" aria-label="Устройство"><option>CPU</option><option ${modelDevice === 'CUDA' ? 'selected' : ''}>CUDA</option></select></label>
- Число эпох<label class="inputbox"><input id="nepochs" type="number" min="1" max="200" value="${epochCount}" aria-label="Число эпох"></label></div>` +
-      tip('Переносимая сборка работает на CPU. Для CUDA нужна отдельная установка PyTorch из исходного проекта.') +
-      `<p>Данные проекта</p><div class="path">${esc(model.data)}</div>`,
+ Число эпох<label class="inputbox"><input id="nepochs" type="number" min="1" max="200" value="${epochCount}" aria-label="Число эпох" aria-describedby="epochError"></label>
+ <span class="form-error" id="epochError" role="alert"></span></div>` +
+      `<details class="more"><summary>Сводка проекта</summary>
+      ${kv('Всего треков', state()[0])}${kv('Длительность', duration)}${kv('Жанры', kinds.length)}
+      ${kv('Без меток', unmarked)}${kv('На проверку', review)}${kv('Готово', done)}
+      ${kv('Ответы «Да»', yes)}${kv('Ответы «Нет»', no)}</details>
+      <details class="more"><summary>Дополнительно</summary>
+      ${kv('Оптимизатор', 'AdamW · 0,001')}
+      <p>Для CUDA нужна отдельная установка PyTorch с поддержкой видеокарты.</p>
+      <h3>Данные проекта</h3><div class="path">${esc(model.data)}</div>
+      ${state()[0] ? `<p>Перед переносом на другой диск проверьте файлы, пока доступны оригиналы. Первое чтение большой коллекции может занять время. Не закрывайте настройки до завершения.</p>
+      ${btn('transfer', 'Подготовить перенос', 'HardDrive', 'full sm')}<div id="transferStatus" role="status"></div>` : ''}</details>`,
     'apply',
     'Сохранить',
   );
+  $('overlay').firstElementChild.insertAdjacentHTML('beforeend',
+    `<div class="danger-zone"><strong>${ico('CircleAlert', 16)}Опасная зона</strong>
+     ${btn('cleanup', 'Удаление данных', 'Trash2', 'danger sm')}</div>`);
 }
 async function infer() {
-  if (analyzing || !chosen() || tooShort(chosen())) return;
-  await flush();
+  if (analyzing || !chosen() || chosen().missing || tooShort(chosen())) return;
   const key = chosen().key,
     runId = inferenceRun()?.id || '',
     device = modelDevice.toLowerCase();
-  analyzing = true;
+  const task = { id: crypto.randomUUID() };
+  analyzing = task;
   result = null;
   render();
   try {
-    const data = await jsonPost('infer', { track: key, run: runId, device });
-    if (page === 'analyze' && chosen()?.key === key && (inferenceRun()?.id || '') === runId) result = data;
+    await flush();
+    if (task.cancelled) return;
+    const data = await jsonPost('infer?task=' + task.id, { track: key, run: runId, device });
+    if (!task.cancelled && page === 'analyze' && chosen()?.key === key && (inferenceRun()?.id || '') === runId) result = data;
+  } catch (error) {
+    if (!task.cancelled || dirty) throw error;
   } finally {
     analyzing = false;
     render();
+    if (task.cancelled) notice('Распознавание отменено');
   }
 }
 async function prepareTrain() {
@@ -372,10 +467,18 @@ async function prepareTrain() {
     'Запустить обучение',
   );
 }
+let startingTraining = false;
 async function startTraining() {
+  if (startingTraining || job.status === 'running') return;
   dismiss();
-  await flush();
-  job = await jsonPost('train', { epochs: epochCount, device: modelDevice.toLowerCase() });
+  startingTraining = true;
+  try {
+    await flush();
+    job = await jsonPost('train', { epochs: epochCount, device: modelDevice.toLowerCase() });
+    ++statusCounter;
+  } finally {
+    startingTraining = false;
+  }
   render();
   schedule();
 }
@@ -400,15 +503,21 @@ function act(s) {
       break;
     case 'tab':
       tab = v;
+      if (page === 'genres') reloadList().catch(fail);
       break;
     case 'sample':
       showMark = v;
+      step = 0;
+      items = [];
+      reloadList().catch(fail);
       break;
     case 'group':
       gsel = v;
-      tab = 0;
+      tab = step = exampleStep = showMark = 0;
       right = true;
-      showMark = 0;
+      genreDetails = null;
+      items = examples = [];
+      reloadList().catch(fail);
       break;
     case 'focus':
       focusMetric = v;
@@ -420,9 +529,11 @@ function act(s) {
       break;
     case 'track':
       return selectTrack(v);
+    case 'listen':
+      if (index !== v) selectTrack(v, true);
+      return play();
     case 'show':
-      index = v;
-      return go('annotate');
+      return go('annotate', [...items, ...examples].find((track) => track.id === v));
     case 'next':
       return advance(1);
     case 'prev':
@@ -433,15 +544,17 @@ function act(s) {
       return seek(chosen().pos + 10);
     case 'play':
       return play();
-    case 'loop':
+    case 'loop': {
       loop = !loop;
-      break;
+      audio.loop = loop;
+      const button = $('playerBar').querySelector('[data-act="loop"]');
+      button.classList.toggle('on', loop);
+      button.classList.toggle('cyan', loop);
+      return;
+    }
     case 'mute':
-      if (volume) {
-        beforeVol = volume;
-        volume = 0;
-      } else volume = beforeVol;
-      break;
+      if (volume) beforeVol = volume;
+      return setVolume(volume ? 0 : beforeVol);
     case 'continue':
       return flush()
         .then(() => {
@@ -450,21 +563,22 @@ function act(s) {
         })
         .catch(fail);
     case 'decide':
-      if (!chosen()) return;
-      chosen().marks[v] = answer;
-      changed();
+      decide(chosen(), v, answer);
+      break;
+    case 'mark':
+      decide(items.find((track) => track.id === v), gsel, answer);
       break;
     case 'filter':
       filter = v;
       step = 0;
-      if (filtered().length && !filtered().includes(chosen())) return selectTrack(filtered()[0].id);
-      break;
+      return reloadList({ pick: true }).catch(fail);
     case 'firstpage':
-      step = Math.max(0, step - 1);
-      break;
     case 'morepage':
-      step++;
-      break;
+      step = Math.max(0, step + (cmd === 'firstpage' ? -1 : 1));
+      return reloadList().catch(fail);
+    case 'examples':
+      exampleStep = Math.max(0, exampleStep + v);
+      return reloadList().catch(fail);
     case 'addgenre':
       return popup(
         'Добавить жанр',
@@ -477,18 +591,50 @@ function act(s) {
     case 'rename':
       return saveGenre(false);
 
-    case 'unmarked': {
-      if (!items.length) return go('annotate');
-      const track = items.find((t) => t.marks[gsel] === 'unknown');
-      if (!track) return notice('По этому жанру все треки размечены');
-      index = track.id;
-      go('annotate');
-      return;
-    }
+    case 'unmarked':
+      return findUnmarked().catch(fail);
     case 'attach':
-      return $('headUpload').click();
+      return chooseLocal('attach').catch(fail);
+    case 'stopImport':
+      cancelTask(importing);
+      break;
+    case 'stopAnalysis':
+      cancelTask(analyzing);
+      break;
+    case 'stopWave':
+      cancelTask(waveTask);
+      waveTask = null;
+      chosen().skipWave = true;
+      $('waveSlot').innerHTML = waveform(chosen());
+      return;
+    case 'retryWave':
+      chosen().skipWave = false;
+      $('waveSlot').innerHTML = waveform(chosen());
+      return syncAudio();
+    case 'clearTracks':
+      if (job.status === 'running' || startingTraining) return notice('Дождитесь окончания обучения');
+      return popup(
+        'Удалить все треки из проекта?',
+        `<p>Всего треков — <b>${state()[0]}</b>, включая скрытые фильтрами. Их разметка, группы и заметки будут удалены без возможности отмены.</p>
+        <p>Аудиофайлы на диске, список жанров и сохранённые модели останутся.</p>
+        <div class="spread">${btn('cancel', 'Отмена')}${btn('confirmClear', 'Удалить все', 'Trash2')}</div>`,
+      );
+    case 'confirmClear':
+      return removeData({ categories: ['tracks'] }).catch(fail);
+    case 'cleanup':
+      return openCleanup().catch(fail);
+    case 'cleanupBack':
+      return cleanupBack();
+    case 'cleanupReview':
+      return reviewCleanup();
+    case 'cleanupConfirm':
+      return removeData(cleanupSelection()).catch(fail);
+    case 'cleanupRetry':
+      return removeData({ categories: [], retry: true }).catch(fail);
     case 'backup':
-      return downloadJSON(snapshot(), 'MAEST-annotations.json');
+      return backup().catch(fail);
+    case 'transfer':
+      return prepareTransfer().catch(fail);
     case 'cancel':
       dismiss();
       return;
@@ -503,7 +649,11 @@ function act(s) {
       return settings();
     case 'apply': {
       const n = Number($('nepochs').value);
-      if (!Number.isInteger(n) || n < 1 || n > 200) return notice('Укажите целое число эпох от 1 до 200');
+      if (!Number.isInteger(n) || n < 1 || n > 200) {
+        $('epochError').textContent = 'Укажите целое число эпох от 1 до 200';
+        $('nepochs').setAttribute('aria-invalid', 'true');
+        return $('nepochs').focus();
+      }
       headTitle = $('project').value.trim() || headTitle;
       modelDevice = $('device').value;
       epochCount = n;
@@ -554,11 +704,11 @@ function act(s) {
 document.addEventListener('click', (e) => {
   if (e.target === $('overlay')) return dismiss();
   const b = e.target.closest('[data-act]');
-  if (b?.dataset.act === 'import') {
+  if (b?.dataset.act === 'import' || b?.dataset.act === 'folder') {
     if (!loaded || blocked || importing) return;
     // After cancellation, Space and Enter must not reopen the picker.
     b.blur();
-    return $('files').click();
+    return chooseLocal(b.dataset.act).catch(fail);
   }
   // Mouse clicks leave Space and Enter to the player and annotation shortcuts.
   if (e.detail && b && (b.dataset.act === 'help' || b.closest('#root.annotate, #root.analyze'))) b.blur();
@@ -572,23 +722,19 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('input', (e) => {
   const el = e.target;
-  if (el.id === 'vol') {
-    volume = Number(el.value);
-    audio.volume = volume / 100;
-    el.style.setProperty('--vol', volume + '%');
+  if (el.id === 'nepochs' && el.value && el.validity.valid) {
+    $('epochError').textContent = '';
+    el.removeAttribute('aria-invalid');
   }
-  if (el.id === 'search') {
-    query = el.value;
-    step = 0;
-    $('rows').innerHTML = dataRows();
-  }
+  if (el.id === 'vol') setVolume(Number(el.value));
+  if (el.id === 'search' || el.id === 'audioSearch') search(el.value);
   if (el.id === 'group') {
     chosen().group = el.value;
-    changed(250);
+    editTrack(chosen(), { group: el.value });
   }
   if (el.id === 'memo') {
     chosen().note = el.value;
-    changed(250);
+    editTrack(chosen(), { note: el.value });
   }
 });
 document.addEventListener('change', (e) => {
@@ -596,15 +742,14 @@ document.addEventListener('change', (e) => {
   if (el.id === 'headUpload' && el.files?.length) {
     const file = el.files[0];
     el.value = '';
-    api('heads', { method: 'POST', body: file })
-      .then(async (data) => {
-        result = null;
-        await syncStatus(data.id);
-        notice('Голова подключена. Разметка проекта сохранена.');
-      })
-      .catch(fail);
+    api('heads', { method: 'POST', body: file }).then(attached).catch(fail);
   }
   if (el.id === 'audioPick') selectTrack(Number(el.value));
+  if (el.id === 'quickGenre') {
+    gsel = Number(el.value);
+    $('rows').innerHTML = dataRows();
+    $('quickGenre').focus({ preventScroll: true });
+  }
   if (el.id === 'runPick') {
     if (el.value) return syncStatus(el.value).catch(fail);
     ++statusCounter;
@@ -612,9 +757,13 @@ document.addEventListener('change', (e) => {
     result = null;
     render();
   }
-  if (el.id === 'files') {
-    const files = Array.from(el.files);
+  if (el.id === 'files' || el.id === 'folderFiles') {
+    let files = Array.from(el.files);
     el.value = '';
+    if (el.id === 'folderFiles') {
+      files = files.filter((file) => /\.(wav|flac|aiff?|ogg|mp3)$/i.test(file.name));
+      if (!files.length) return notice('В папке нет поддерживаемых аудиофайлов');
+    }
     addFiles(files).catch(fail);
   }
 });
@@ -624,7 +773,7 @@ document.addEventListener('dragover', (e) => {
 });
 document.addEventListener('drop', (e) => e.preventDefault());
 window.addEventListener('beforeunload', (e) => {
-  if (dirty || saveTask || importing) {
+  if (dirty || saveTask) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -650,13 +799,14 @@ document.addEventListener('keydown', (e) => {
     return act({ newgenre: 'confirmgenre', rename: 'rename', project: 'apply', nepochs: 'apply' }[id]);
   if ($('overlay').firstChild) {
     if (k === 'Tab') {
-      const arr = Array.from($('overlay').querySelectorAll('button,input,select'));
+      const arr = Array.from($('overlay').querySelectorAll('button,input,select,summary')).filter(node => !node.disabled && node.getClientRects().length);
+      if (!arr.length) return;
       e.preventDefault();
       arr[(arr.indexOf(el) + (e.shiftKey ? -1 : 1) + arr.length) % arr.length].focus();
     }
     return;
   }
-  if (/INPUT|SELECT|TEXTAREA/.test(el.tagName)) return;
+  if (/INPUT|SELECT|TEXTAREA|SUMMARY/.test(el.tagName)) return;
   if ((k === 'Enter' || k === ' ') && el.tagName === 'TR') {
     e.preventDefault();
     return act(el.dataset.act);
@@ -695,7 +845,12 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => {
     if (innerWidth === previousWidth && innerWidth <= 880) return;
     previousWidth = innerWidth;
-    if (loaded) render();
+    if (loaded) {
+      render();
+      // An in-flight selection will adapt its own page size, retaining the requested track.
+      if (page === 'annotate' && pageSize !== numRows() && pickingPage !== listRequest)
+        reloadList({ anchor: index }).catch(fail);
+    }
   }, 100);
 });
 

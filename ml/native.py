@@ -29,7 +29,8 @@ def native_parts(model):
 
 
 @torch.no_grad()
-def extract(model, waveform):
+def extract(model, waveform, check=lambda: None):
+    check()
     norm, _ = native_parts(model)
     if model.training:
         raise ValueError("MAEST must be in eval mode")
@@ -49,7 +50,10 @@ def extract(model, waveform):
             spec = spec[:, : frames // t * t].reshape(b, 1, -1, t).swapaxes(0, 2)
         else:
             spec = spec.reshape(1, 1, b, frames)
-        chunks = [model(part) for part in spec.split(2)]
+        chunks = []
+        for part in spec.split(2):
+            check()
+            chunks.append(model(part))
         logits, raw = (torch.cat(values, dim=0) for values in zip(*chunks))
     else:
         logits, raw = model(waveform)

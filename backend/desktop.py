@@ -37,6 +37,7 @@ async def dispatch(request):
     url = urlsplit(request["url"])
     method = request["method"]
     source = request.get("file")
+    sources = request.get("files")
     if url.netloc or url.scheme or not url.path.startswith("/"):
         raise ValueError("Only local resources are supported")
     if source and (method, url.path) not in {
@@ -44,15 +45,24 @@ async def dispatch(request):
         ("POST", "/api/heads"),
     }:
         raise ValueError("Unexpected file attachment")
+    if sources and (method, url.path) != ("PUT", "/api/audio"):
+        raise ValueError("Unexpected audio batch")
+    selected = {}
+    if url.path == "/api/audio":
+        selected = {"source": source, "sources": sources}
+        source = None
 
     headers = [(b"host", b"localhost")]
     if request.get("match"):
         headers.append((b"if-match", request["match"].encode("ascii")))
     if request.get("text"):
         headers.append((b"content-type", b"application/json"))
-    if request.get("range"):
+    requested = request.get("range")
+    if url.query == "pcm=1" and not requested:
+        requested = "bytes=0-"
+    if requested:
         # Respond to open-ended audio reads in bounded ranges, even on large WAVs.
-        match = re.fullmatch(r"bytes=(\d+)-(\d*)", request["range"])
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
         if match:
             start = int(match[1])
             end = start + 1024 * 1024 - 1
@@ -68,6 +78,7 @@ async def dispatch(request):
         "path": unquote(url.path),
         "query_string": url.query.encode("ascii"),
         "headers": headers,
+        "state": selected,
         "server": ("localhost", 80),
         "extensions": {"http.response.pathsend": {}},
     }

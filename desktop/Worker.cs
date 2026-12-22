@@ -83,11 +83,11 @@ namespace HeadLab
         }
 
         public async Task<Reply> Send(string url, string method, string text = null,
-                                      string match = null, string range = null, string file = null)
+                                      string match = null, string range = null, string file = null, string[] files = null)
         {
             int id = Interlocked.Increment(ref serial);
             byte[] bytes = Encoding.UTF8.GetBytes(Json().Serialize(
-                new { id, url, method, text, match, range, file }) + "\n");
+                new { id, url, method, text, match, range, file, files }) + "\n");
             var completion = new TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously);
             await writer.WaitAsync();
             try {
@@ -109,7 +109,11 @@ namespace HeadLab
         {
             FailPending();
             process.StandardInput.Close();
-            process.WaitForExit(5000);
+            // Form closing already flushed SQLite and ruled out an active training job.
+            if (!process.WaitForExit(1500) && !process.HasExited) {
+                process.Kill();
+                process.WaitForExit(2000);
+            }
             process.Dispose();
         }
     }

@@ -37,7 +37,7 @@ def model_from(path, sha=SHA, device="cpu"):
     return model.requires_grad_(False).eval().to(device)
 
 
-def waveform(path):
+def waveform(path, check=lambda: None):
     import numpy as np
     import soundfile as sf
     import torch
@@ -49,16 +49,18 @@ def waveform(path):
         mono = np.empty(f.frames, dtype="float32")
         start = 0
         for block in f.blocks(blocksize=262144, dtype="float32", always_2d=True):
+            check()
             mono[start : start + len(block)] = block.mean(axis=1)
             start += len(block)
     check_duration(start / sr)
+    check()
     return torch.from_numpy(
         resample_poly(mono[:start], 16000 // g, sr // g).astype("float32", copy=False)
     )
 
 
-def load_features(model, root, key, device):
-    """Original logits and post-LN features. Audio IDs are SHA256 and immutable."""
+def load_features(model, root, key, device, check=lambda: None):
+    """Reuse cached features only while the source still matches its link."""
     import numpy as np
     import torch
 
@@ -83,7 +85,10 @@ def load_features(model, root, key, device):
             ):
                 return torch.from_numpy(logits), torch.from_numpy(x)
         raise ValueError("Повреждён кэш признаков. Удалите файл " + str(dest))
-    logits, x = extract(model, waveform(src).to(device))
+    logits, x = extract(model, waveform(src, check).to(device), check)
+    check()
+    if path_for(root, key) != src:
+        raise ValueError("Источник изменился во время анализа.")
     logits, x = logits.cpu(), x.cpu()
     tmp = dest.with_suffix(".tmp")
     try:
@@ -95,19 +100,22 @@ def load_features(model, root, key, device):
     return logits, x
 
 
-def score(root, checkpoint, device, key, run_dir=None):
+def score(root, checkpoint, device, key, run_dir=None, check=lambda: None):
     import torch
 
     from ml.head import track_scores
     from ml.pipeline import load_head
 
+    check()
     stat = os.stat(checkpoint)
     identity = (checkpoint, device, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     if identity not in _inference_cache:
         _inference_cache.clear()
         _inference_cache[identity] = model_from(checkpoint, SHA, device)
     model = _inference_cache[identity]
-    logits, x = load_features(model, root, key, device)
+    check()
+    logits, x = load_features(model, root, key, device, check)
+    check()
     original = logits.sigmoid().mean(0).tolist()
     new = []
     if run_dir is not None:

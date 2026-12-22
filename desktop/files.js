@@ -1,7 +1,5 @@
-// In WebView2 file-backed fetch bodies can be missing from WebResourceRequested.
-// Pass only the user-selected File to the host. No local paths enter the page.
+// Windows owns the dialogs and paths. The page sees names and batch offsets.
 (() => {
-  const original = window.fetch.bind(window);
   // Save each file with the native dialog. Multiple exports need no browser permissions.
   window.addEventListener('DOMContentLoaded', () => {
     window.downloadJSON = (value, name) =>
@@ -16,24 +14,33 @@
   const pending = new Map();
   let serial = 0;
   chrome.webview.addEventListener('message', ({ data }) => {
-    const resolve = pending.get(data.id);
-    if (!resolve) return;
+    const entry = pending.get(data.id);
+    if (!entry) return;
+    if (data.scanning) {
+      return entry.startScan(() => chrome.webview.postMessage({ action: 'cancelScan', selection: data.id }));
+    }
     pending.delete(data.id);
-    const body = Uint8Array.from(atob(data.body), (c) => c.charCodeAt(0));
-    resolve(new Response(body, { status: data.status }));
+    entry.resolve(data);
   });
-  window.fetch = (url, options) => {
-    if (!(options?.body instanceof File) || !['/api/audio', '/api/heads'].includes(url))
-      return original(url, options);
-    return new Promise((resolve, reject) => {
+  async function request(action, fields, startScan) {
+    const data = await new Promise((resolve, reject) => {
       const id = ++serial;
-      pending.set(id, resolve);
+      pending.set(id, { resolve, startScan });
       try {
-        chrome.webview.postMessageWithAdditionalObjects({ id, url }, [options.body]);
+        chrome.webview.postMessage({ id, action, ...fields });
       } catch (error) {
         pending.delete(id);
         reject(error);
       }
     });
-  };
+    if (data.cancelled) return null;
+    if (data.count != null) return { length: data.count, selection: data.id };
+    const bytes = Uint8Array.from(atob(data.body), (c) => c.charCodeAt(0));
+    const body = JSON.parse(new TextDecoder().decode(bytes));
+    if (data.status >= 400) throw new Error(body.detail);
+    return body;
+  }
+  window.pickLocal = (action, startScan) => request(action, null, startScan);
+  window.linkAudio = (batch) => request('link', batch);
+  window.releaseLocal = (selection) => chrome.webview.postMessage({ action: 'release', selection });
 })();

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ def verify(tmp, checkpoint):
     import torch
 
     import lab
+    from backend.catalog import read_doc
     from ml.head import CustomHead
     from ml.pipeline import write_head
 
@@ -48,6 +50,18 @@ def verify(tmp, checkpoint):
     x = np.zeros(16000 * 42, dtype="float32")
     x[1111::16057] = 0.1
     sf.write(tmp / "Artist - Pulse.wav", x, 16000)
+    sf.write(tmp / "Дубликат.wav", x, 16000)
+    collection = tmp / "Collection"
+    nested = collection / "Nested"
+    nested.mkdir(parents=True)
+    (collection / "ignore.txt").write_text("not audio")
+    # First result, one full batch, then the last file.
+    for i in range(258):
+        sample = np.zeros(80000, dtype="float32")
+        sample[200 + i] = 0.12
+        folder = nested if i % 2 else collection
+        ext = "aiff" if i == 0 else "wav"
+        sf.write(folder / f"Test - Track {i}.{ext}", sample, 16000)
     head = CustomHead(2).eval()
     with torch.no_grad():
         head.weight.zero_()
@@ -63,8 +77,26 @@ def verify(tmp, checkpoint):
         HEADLAB_ALLOW_TEST_TRAINING="0",
     )
     (tmp / "desktop-test.marker").touch()
-    for mode in ("start", "restart"):
-        subprocess.run([exe, mode], cwd=ROOT, env=env, check=True, timeout=285)
+    modes = ["start", "restart"]
+    if checkpoint:
+        modes.append("close-analysis")
+    for mode in modes:
+        subprocess.run(
+            [exe, mode],
+            cwd=ROOT,
+            env=env,
+            check=True,
+            timeout=60 if mode == "close-analysis" else 285,
+        )
+        assert not (tmp / "audio").exists() and not (tmp / "preview").exists()
+        assert (tmp / "Artist - Pulse.wav").is_file()
+    assert len(list((tmp / "links").glob("*.json"))) == 259
+    assert 2 <= len(list((tmp / "metadata").glob("*.json"))) <= 3
+    with sqlite3.connect(tmp / "lab.sqlite") as db:
+        state = read_doc(db)
+    db.close()
+    assert len(state["names"]) == 259 and "pending.wav" not in state["names"].values()
+    assert state["annotations"][list(state["names"])[2]]["Звук"] == "no"
     with (
         zipfile.ZipFile(tmp / "head.zip") as expected,
         zipfile.ZipFile(tmp / "roundtrip.zip") as actual,
@@ -73,6 +105,8 @@ def verify(tmp, checkpoint):
         assert all(actual.read(k) == expected.read(k) for k in expected.namelist())
     backup = json.loads((tmp / "backup.json").read_text("utf-8"))
     assert list(backup["notes"].values()) == ["Сохранить при выходе"]
+    offline = json.loads((tmp / "offline.json").read_text("utf-8"))
+    assert offline["partial"] and offline["local_changes"]["genres"] == ["Звук"]
     print("PASS desktop restart, annotation backup and ZIP round trip")
 
 

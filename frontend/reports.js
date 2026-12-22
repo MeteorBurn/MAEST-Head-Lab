@@ -7,46 +7,29 @@ function modelText() {
   return 'Веса найдены. Контрольная сумма проверяется перед загрузкой.';
 }
 function welcome(type) {
-  const genresPage = type === 'genres';
+  const genre = type === 'genres';
   return `<section class="panel start">
-   <div class="welcome-icon middle">${ico(genresPage ? 'Tags' : 'AudioLines', 32)}</div>
-   <h2>${genresPage ? 'Какие жанры Вы хотите распознавать?' : 'Добавьте треки для разметки'}</h2>
-   <p>${genresPage ? 'У каждого жанра будет собственная оценка. Все жанры сохранятся в одной подключаемой голове.' : 'Выберите один или несколько аудиофайлов. Приложение сохранит локальные копии и пропустит дубликаты.'}</p>
-   ${genresPage ? btn('addgenre', 'Создать жанр', 'Plus', 'light') : btn('import', importing ? 'Импорт…' : 'Выбрать файлы', 'FolderPlus', 'light')}
-   <div class="sub s13">${genresPage ? 'Например, RoMinimal, Microhouse или Dub Techno' : 'WAV · FLAC · AIFF · MP3 · OGG'}</div></section>`;
+    <div class="welcome-icon middle">${ico(genre ? 'Tags' : 'AudioLines', 32)}</div>
+    <h2>${genre ? 'Добавьте первый жанр' : 'Добавьте треки для разметки'}</h2>
+    <p>${genre ? 'Начните с жанра, который хорошо знаете.' : 'Треки останутся в своих папках. Программа сохранит только ссылки и разметку.'}</p>
+    ${genre ? btn('addgenre', 'Создать жанр', 'Plus', 'light') : btn('import', importing ? 'Импорт…' : 'Выбрать файлы', 'FileAudio', 'light')}
+    <div class="sub s13">${genre ? 'Например, Microhouse или Dub Techno' : 'WAV · FLAC · AIFF · MP3 · OGG'}</div>
+  </section>`;
 }
 function intro() {
-  const setup =
-    box(
-      'Начало работы',
-      `<div class="guide">
-    ${[
-      ['import', 'Добавьте треки', items.length],
-      ['addgenre', 'Задайте жанры', kinds.length],
-      ['annotate', 'Разметьте примеры', state()[3]],
-    ]
-      .map(
-        ([code, label, n]) =>
-          `<button class="navbtn" data-act="${code}">${ico(n ? 'CircleCheck' : 'CircleDashed', 17, n ? 'cyan' : 'dim')}<span>${label}</span><i>${n || ''}</i></button>`,
-      )
-      .join('')}
-    </div>`,
-    ) +
-    box(
-      'Как размечать',
-      `<p class="sub">Для каждого жанра выберите «Да» или «Нет». Оставьте «?», если сомневаетесь. У трека может быть несколько жанров.</p>`,
-    ) +
-    box('Локальный проект', `<p class="sub">Треки и метки остаются на этом компьютере. ${esc(modelText())}</p>`);
+  const steps = [
+    ['import', 'Добавьте треки', state()[0]],
+    ['addgenre', 'Задайте жанры', kinds.length],
+    ['annotate', 'Разметьте примеры', state()[3]],
+  ];
   return inspector(
-    'Проект',
+    'Начало работы',
     [],
-    setup,
-    btn(
-      kinds.length ? 'import' : 'addgenre',
-      kinds.length ? 'Добавить треки' : 'Добавить жанр',
-      'Plus',
-      'light full',
-    ),
+    `<div class="guide">${steps.map(([code, label, n], i) =>
+      `<button class="navbtn" data-act="${code}" ${code === 'annotate' && (!state()[0] || !kinds.length) ? 'disabled' : ''}>${n ? ico('CircleCheck', 21, 'cyan') : `<b>${i + 1}</b>`}<span>${label}</span><i>${n || ico('ChevronRight', 16)}</i></button>`,
+    ).join('')}</div>
+    <p class="intro-tip">Послушайте трек и выберите «Да» или «Нет» для каждого жанра. Если сомневаетесь, оставьте «?».</p>`,
+    btn(kinds.length ? 'import' : 'addgenre', kinds.length ? 'Добавить треки' : 'Добавить жанр', 'Plus', state()[0] ? 'light full' : 'full'),
   );
 }
 function runSwitch() {
@@ -104,15 +87,14 @@ function training() {
       : '';
   if (run?.imported)
     return (
-      totals() +
       progress +
       `<div class="panel">${panelTitle('Подключённая голова', 'В архиве есть веса и описание жанров. История обучения хранится на компьютере, где создавалась голова.')}${btn('analyze', 'Проверить на треке', 'ScanSearch')}</div>`
     );
   if (!run) {
-    return `${totals()}${progress}<div class="panel checkup">${panelTitle('Готовность к обучению', 'Исходные 519 классов MAEST сохраняются.')}
+    return `${progress}<div class="panel checkup">${panelTitle('Готовность к обучению')}
    ${[
      ['Собственные жанры', kinds.length, `${kinds.length}`],
-     ['Треки с метками', items.some((t) => what(t) !== 1), String(state()[2] + state()[3])],
+     ['Треки с метками', state()[2] + state()[3], String(state()[2] + state()[3])],
      ['Разделение групп', readiness?.ready, readiness?.ready ? 'Готово' : 'Проверить'],
      ['Веса MAEST-519', installed(), installed() ? 'Файл найден' : 'Не подключены'],
    ]
@@ -123,7 +105,7 @@ function training() {
      .join('')}
    <div class="note">${tip(esc(readiness?.message || 'После завершения здесь появятся график ошибки и результаты на тестовой выборке.'))}</div>
    ${!installed() ? `<div class="note">${tip(esc(modelText()))}</div>` : ''}
-   </div><div class="panel">${panelTitle('Что будет обучаться')}<p class="sub alt">Для каждого жанра создаётся отдельный выход на 768 признаках MAEST. Примеры с «?» пропускаются. Для сравнения на тех же треках обучается логистическая регрессия.</p></div>`;
+   </div><details class="panel more"><summary>Как проходит обучение</summary><p class="sub alt">Для каждого жанра программа учится по ответам «Да» и «Нет». Метки «?» пропускаются. Исходные 519 классов MAEST сохраняются. Для сравнения рассчитывается логистическая регрессия.</p></details>`;
   }
   const labels = run.labels,
     reference = !!(chartMode && run.baseline),
@@ -157,14 +139,13 @@ function learnPanel() {
     'Следующий запуск',
     kv('Устройство MAEST', esc(modelDevice)) +
       kv('Эпохи', epochCount) +
-      kv('Оптимизатор', 'AdamW · 0,001') +
       '<hr class="rule">' +
       btn('settings', 'Настроить', 'Settings', 'full sm'),
   );
   let content = runSwitch();
   if (run && readiness?.message) content += `<div class="alert-note">${tip(esc(readiness.message))}</div>`;
   if (run?.imported) {
-    content += baseInfo() + cfg + distribution(readiness?.counts);
+    content += cfg + distribution(readiness?.counts);
   } else if (run && tab === 1) {
     const label = run.labels[focusMetric],
       score = run.evaluation?.[label],
@@ -183,7 +164,6 @@ function learnPanel() {
   } else if (run && tab === 2) content += downloads();
   else if (run)
     content +=
-      baseInfo() +
       box(
         'Сохранённый запуск',
         kv('Устройство MAEST', esc(run.device?.toUpperCase() || '—')) +
@@ -193,7 +173,6 @@ function learnPanel() {
       distribution(run.counts);
   else
     content +=
-      baseInfo() +
       cfg +
       distribution(readiness?.counts) +
       `<div class="muted-note">${tip('Для каждого жанра нужны ответы «Да» и «Нет» в каждой из трёх выборок.')}</div>`;
@@ -213,7 +192,7 @@ function learnPanel() {
   );
 }
 function analyze() {
-  if (!items.length) return welcome('tracks');
+  if (!chosen()) return welcome('tracks');
   const head = inferenceRun();
   let hint = head
     ? 'Сравните результаты своей головы с базовыми классами MAEST.'
@@ -226,7 +205,6 @@ function analyze() {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10);
   return (
-    player(chosen()) +
     warning(head) +
     (result
       ? `${
@@ -246,7 +224,7 @@ function analyze() {
   );
 }
 function comparePanel() {
-  if (!items.length) return intro();
+  if (!chosen()) return intro();
   const custom = result?.custom || [];
   return inspector(
     'Распознавание',
@@ -254,7 +232,8 @@ function comparePanel() {
     runSwitch() +
       box(
         'Выбранный трек',
-        `<label class="inputbox"><select aria-label="Трек" id="audioPick">${items.map((t) => `<option value="${t.id}" ${index === t.id ? 'selected' : ''}>${fullname(t)}</option>`).join('')}</select></label>`,
+        `<label class="inputbox"><input type="search" id="audioSearch" maxlength="1024" value="${esc(query)}" placeholder="Поиск треков" aria-label="Поиск трека для распознавания"></label>
+        <label class="inputbox"><select aria-label="Трек" id="audioPick">${(items.includes(chosen()) ? items : [chosen(), ...items]).map((t) => `<option value="${t.id}" ${index === t.id ? 'selected' : ''}>${fullname(t)}</option>`).join('')}</select></label>${pager()}`,
       ) +
       (custom.length
         ? box(
@@ -279,7 +258,7 @@ function comparePanel() {
   );
 }
 const download = (name, text) =>
-  `<a class="btn full" href="/api/export/${run.id}/${name}" download>${ico('Download', 17)}<span>${esc(text)}</span></a>`;
+  `<a class="btn full${name === 'head.zip' && page === 'export' ? ' light' : ''}" href="/api/export/${run.id}/${name}" download>${ico('Download', 17)}<span>${esc(text)}</span></a>`;
 function downloads() {
   return (
     box('Подключаемая голова', download('head.zip', 'Скачать оба файла в ZIP')) +
@@ -296,18 +275,18 @@ function downloads() {
 function exported() {
   if (!run)
     return `<section class="panel start"><div class="welcome-icon middle">${ico('PackageOpen', 30)}</div><h2>Голова ещё не обучена</h2><p>Обучите свою голову или подключите готовую кнопкой «Подключить ZIP».</p>${btn('train', 'Проверить готовность', 'ChartSpline', 'light')}</section>`;
-  return `${warning()}<div class="stats">${metric('Свои жанры', run.labels.length, 'Tags', 'Одна голова')}${metric('Базовые классы', 519, 'LockKeyhole', 'Без изменений')}${metric('Признаки', 768, 'Layers3', 'На каждый блок')}${metric('Файлы головы', 2, 'Package', 'Для подключения')}</div>
- <div class="panel">${panelTitle('Файлы для подключения', 'Выбирайте оба файла из одного запуска.')}
- ${fileRow('Binary', 'custom-head.safetensors', 'Веса и смещения всех дополнительных выходов') + download('custom-head.safetensors', 'Скачать веса') + fileRow('FileJson2', 'custom-head.json', 'Порядок жанров, пороги и параметры MAEST') + download('custom-head.json', 'Скачать описание')}</div>
- <div class="panel">${panelTitle('Порядок выходов')}${run.labels.map((s, i) => kv(`${fmt(i + 1)}　${esc(s)}`, `Порог ${measure(run.thresholds[i], 2)}`)).join('')}</div>`;
+  return `${warning()}<div class="panel">${panelTitle('Жанры в архиве', 'Порядок жанров и пороги распознавания')}
+    ${run.labels.map((s, i) => kv(`${fmt(i + 1)}　${esc(s)}`, `Порог ${measure(run.thresholds[i], 2)}`)).join('')}</div>
+    <details class="panel more"><summary>Скачать файлы по отдельности</summary>
+    ${fileRow('Binary', 'custom-head.safetensors', 'Веса всех жанров') + download('custom-head.safetensors', 'Скачать веса') + fileRow('FileJson2', 'custom-head.json', 'Описание жанров и пороги') + download('custom-head.json', 'Скачать описание')}</details>`;
 }
 function exportPanel() {
   return inspector(
-    'Версия головы',
+    run ? 'Версия головы' : 'Готовая голова',
     [],
-    runSwitch() +
-      (run ? downloads() : baseInfo()) +
-      `<div class="muted-note">${tip('При подключении к MAEST нужны только два файла. Аудио и группы в ZIP не входят.')}</div>`,
-    btn('backup', 'Скачать разметку', 'Download', 'light full'),
+    run ? runSwitch() + downloads() + `<div class="muted-note">${tip('Треки и разметка в ZIP не входят.')}</div>`
+        : '<p class="intro-tip">Если у вас есть ZIP из MAEST Head Lab, нажмите «Подключить ZIP». Текущая разметка сохранится.</p>',
+
+    btn('backup', 'Скачать разметку', 'Download', 'full'),
   );
 }

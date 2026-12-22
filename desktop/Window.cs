@@ -5,6 +5,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -17,7 +18,10 @@ namespace HeadLab
         const string Origin = "https://headlab.invalid/";
         internal readonly WebView2 View = new WebView2();
         readonly Worker worker;
-        bool checking, closing, ready;
+        bool checking, closing, ready, selecting;
+        string[] selected;
+        CancellationTokenSource scan;
+        int selection;
         int downloads;
 
         internal Window(string root, string profile)
@@ -127,30 +131,93 @@ namespace HeadLab
         sealed class Attachment
         {
             public int id { get; set; }
+            public string action { get; set; }
+            public int selection { get; set; }
+            public int offset { get; set; }
+            public int count { get; set; }
             public string url { get; set; }
             public string name { get; set; }
             public string text { get; set; }
         }
 
-        async void Transfer(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        void Transfer(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             if (closing || e.Source != Origin) return;
             var message = Worker.Json().Deserialize<Attachment>(e.WebMessageAsJson);
-            if (message.url != "/api/audio" && message.url != "/api/heads") {
-                BeginInvoke((Action)(() => Save(message)));
+            // Modal dialogs must start after WebView2 returns from this callback.
+            BeginInvoke((Action)(() => {
+                if (closing) return;
+                if (message.action == null) Save(message);
+                else if (message.action == "cancelScan") {
+                    if (scan != null && message.selection == selection) scan.Cancel();
+                }
+                else if (message.action == "release") {
+                    if (message.selection == selection) selected = null;
+                } else HandleSelection(message);
+            }));
+        }
+
+        void Respond(object response)
+        {
+            if (!closing) View.CoreWebView2.PostWebMessageAsJson(Worker.Json().Serialize(response));
+        }
+
+        async void HandleSelection(Attachment message)
+        {
+            if (selecting || (downloads > 0 && message.action != "link")) {
+                Respond(new { message.id, cancelled = true });
                 return;
             }
+            selecting = true;
             Reply reply;
             try {
-                var file = e.AdditionalObjects.Count == 1 ? e.AdditionalObjects[0] as CoreWebView2File : null;
-                if (file == null || String.IsNullOrEmpty(file.Path))
-                    throw new IOException("Выберите локальный файл.");
-                reply = await worker.Send(message.url, message.url == "/api/audio" ? "PUT" : "POST", file: file.Path);
+                if (message.action == "link") {
+                    if (selected == null || message.selection != selection ||
+                        message.count < 1 || message.count > 256 || message.offset < 0 ||
+                        message.offset > selected.Length - message.count)
+                        throw new IOException("Выберите треки заново.");
+                    var files = new string[message.count];
+                    Array.Copy(selected, message.offset, files, 0, files.Length);
+                    reply = await worker.Send("/api/audio", "PUT", files: files);
+                } else {
+                    string[] paths;
+                    if (message.action == "folder") {
+                        string folder = LocalPicker.Folder(this);
+                        paths = null;
+                        if (folder != null) {
+                            selection = message.id;
+                            selected = null;
+                            using (var source = new CancellationTokenSource()) {
+                                scan = source;
+                                Respond(new { message.id, scanning = true });
+                                paths = await Task.Run(() => LocalPicker.Scan(folder, source.Token));
+                            }
+                        }
+                    } else if (message.action == "import" || message.action == "attach") {
+                        paths = LocalPicker.Files(this, message.action == "attach");
+                    } else throw new IOException("Неизвестная операция.");
+                    if (paths == null) {
+                        Respond(new { message.id, cancelled = true });
+                        return;
+                    }
+                    if (message.action != "attach") {
+                        selected = paths;
+                        selection = message.id;
+                        Respond(new { message.id, count = paths.Length });
+                        return;
+                    }
+                    reply = await worker.Send("/api/heads", "POST", file: paths[0]);
+                }
+            } catch (OperationCanceledException) {
+                Respond(new { message.id, cancelled = true });
+                return;
             } catch (Exception error) {
                 reply = new Reply { status = 422, body = Problem(error) };
+            } finally {
+                scan = null;
+                selecting = false;
             }
-            if (!closing) View.CoreWebView2.PostWebMessageAsJson(Worker.Json().Serialize(
-                new { message.id, reply.status, reply.body }));
+            Respond(new { message.id, reply.status, reply.body });
         }
 
         async void Save(Attachment message)
@@ -160,7 +227,7 @@ namespace HeadLab
             try {
                 byte[] bytes;
                 string name = message.name;
-                if (name == "MAEST-annotations.json" || name == "MAEST-scores.json") {
+                if (name == "MAEST-annotations.json" || name == "MAEST-scores.json" || name == "MAEST-changes.json") {
                     bytes = Encoding.UTF8.GetBytes(message.text);
                 } else {
                     var match = Regex.Match(message.url ?? "",
@@ -189,12 +256,13 @@ namespace HeadLab
             checking = true;
             try {
                 var core = View.CoreWebView2;
+                View.Enabled = false;
                 if (downloads > 0 || await core.ExecuteScriptAsync(
-                    "typeof loaded !== 'undefined' && loaded && (importing || analyzing || job.status === 'running')") == "true") {
+                    "typeof loaded !== 'undefined' && loaded && (startingTraining || job.status === 'running')") == "true") {
                     MessageBox.Show(this, "Дождитесь завершения текущей операции.", Text);
                     return;
                 }
-                View.Enabled = false;
+                await core.ExecuteScriptAsync("if (typeof stopWork === 'function') stopWork()");
                 await core.ExecuteScriptAsync("if (typeof flush === 'function') void flush().catch(fail)");
                 while (await core.ExecuteScriptAsync("!!saveTask") == "true") await Task.Delay(50);
                 if (await core.ExecuteScriptAsync("dirty") == "true" && !Discard()) return;

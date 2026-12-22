@@ -1,6 +1,5 @@
 """Single-user, loopback-only application. See ../AGENTS.md."""
 
-import hashlib
 import io
 import json
 import logging
@@ -8,20 +7,22 @@ import re
 import sqlite3
 import tempfile
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Literal
+from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import audio, workflow
+from . import audio, cleanup, workflow
+from . import catalog as library
 from .audio import KEY
 from .config import DB, MODEL, MODEL_SIZE, ROOT, SHA, VERSION
 from .dataset import canonical, fingerprint, positive_groups, readiness
@@ -39,6 +40,12 @@ app.add_middleware(
 busy = Lock()
 status_lock = Lock()
 job = {"status": "idle"}
+analyses = {}
+fingerprint_lock = Lock()
+cached_fingerprint = None
+pending_import = None
+active_operations = 0
+cleaning = False
 FILES = (
     "custom-head.json",
     "custom-head.safetensors",
@@ -49,8 +56,43 @@ FILES = (
 PAIR = FILES[:2]
 
 
+@contextmanager
+def analysis(task):
+    stopped = Event()
+    if task:
+        with status_lock:
+            if task in analyses:
+                raise HTTPException(409, "Повторный идентификатор анализа.")
+            analyses[task] = stopped
+
+    def check():
+        if stopped.is_set():
+            raise HTTPException(409, "Анализ отменён.")
+
+    try:
+        yield check
+    finally:
+        if task:
+            with status_lock:
+                analyses.pop(task, None)
+
+
+@app.post("/api/cancel/{task}")
+def cancel(task: str):
+    global pending_import
+    with status_lock:
+        stopped = analyses.get(task)
+        if stopped:
+            stopped.set()
+        released = task == "import" and pending_import is not None
+        if released:
+            pending_import = None
+    return {"cancelled": stopped is not None or released}
+
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
+    global active_operations, cleaning
     origin = request.headers.get("origin")
     if (
         origin and origin != "http://" + request.headers.get("host", "")
@@ -58,7 +100,32 @@ async def local_only(request: Request, call_next):
         return JSONResponse(
             {"detail": "Доступ разрешён только из локального приложения."}, 403
         )
-    res = await call_next(request)
+    path = request.url.path
+    exclusive = path == "/api/cleanup" and request.method == "POST"
+    writes = request.method != "GET" or path.endswith("/info")
+    with status_lock:
+        if exclusive and (
+            active_operations
+            or busy.locked()
+            or (pending_import and pending_import[0] == DB)
+        ):
+            return JSONResponse(
+                {"detail": "Дождитесь завершения текущей операции."}, 423
+            )
+        if cleaning and writes:
+            return JSONResponse({"detail": "Идёт удаление данных."}, 423)
+        if exclusive:
+            cleaning = True
+        if writes:
+            active_operations += 1
+    try:
+        res = await call_next(request)
+    finally:
+        with status_lock:
+            if writes:
+                active_operations -= 1
+            if exclusive:
+                cleaning = False
     res.headers["X-Content-Type-Options"] = "nosniff"
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
@@ -75,56 +142,83 @@ def index():
 app.mount("/ui", StaticFiles(directory=ROOT / "frontend"), name="ui")
 
 
-class State(BaseModel):
+Answer = Literal["yes", "no", "unknown"]
+
+
+class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     genres: list[str]
-    annotations: dict[str, dict[str, Literal["yes", "no", "unknown"]]]
-    groups: dict[str, str] = Field(default_factory=dict)
-    names: dict[str, str] = Field(default_factory=dict)
-    notes: dict[str, str] = Field(default_factory=dict)
     title: str = Field(default="Мой проект", min_length=1, max_length=70)
     device: Literal["cpu", "cuda"] = "cpu"
     epochs: int = Field(30, ge=1, le=200)
 
 
-def connect():
+class State(Settings):
+    annotations: dict[str, dict[str, Answer]]
+    groups: dict[str, str] = Field(default_factory=dict)
+    names: dict[str, str] = Field(default_factory=dict)
+    notes: dict[str, str] = Field(default_factory=dict)
+
+
+class Edit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    group: str | None = None
+    note: str | None = None
+    marks: dict[int, Answer] = Field(default_factory=dict)
+
+
+class Addition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(pattern="^[a-f0-9]{64}$")
+    name: str
+    group: str
+    duration: float = Field(ge=0, le=audio.MAX_SECONDS)
+
+
+class Changes(Settings):
+    batch: str | None = None
+    edits: dict[str, Edit] = Field(default_factory=dict)
+    additions: list[Addition] = Field(default_factory=list, max_length=512)
+
+
+def connect(*, recover_links=True):
     DB.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DB, timeout=10)
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
-    )
-    return db
-
-
-def read_doc(db):
-    row = db.execute("SELECT payload FROM state WHERE id=1").fetchone()
-    return json.loads(row[0]) if row else {"genres": [], "annotations": {}}
-
-
-def etag(doc):
-    return (
-        '"'
-        + hashlib.sha256(
-            json.dumps(doc, ensure_ascii=False, sort_keys=True).encode()
-        ).hexdigest()
-        + '"'
-    )
+    db = sqlite3.connect(DB, timeout=30)
+    try:
+        library.initialize(db, DB.parent)
+        if recover_links:
+            library.publish_links(db, DB.parent)
+            cleanup.drain(db, DB.parent, MODEL)
+        return db
+    except Exception:
+        db.close()
+        raise
 
 
 def get_state():
     with closing(connect()) as db:
-        return read_doc(db)
+        db.execute("BEGIN")
+        return library.read_doc(db)
 
 
 @app.get("/api/state")
-def current(response: Response):
-    doc = get_state()
-    response.headers["ETag"] = etag(doc)
-    return doc
+def current(response: Response, backup: bool = False):
+    # Export remains available when SQLite is readable but the links folder is not writable.
+    with closing(connect(recover_links=not backup)) as db:
+        db.execute("BEGIN")
+        revision, _, stats, _ = library.project(db)
+        response.headers["ETag"] = revision
+        doc = library.read_doc(db)
+        if backup:
+            return {
+                "revision": revision,
+                "genre_ids": stats["genre_ids"],
+                "document": doc,
+            }
+        return doc
 
 
-@app.put("/api/state")
-def save_state(state: State, request: Request, response: Response):
+def validate_genres(state):
     names = [canonical(g) for g in state.genres]
     if (
         len(set(names)) != len(names)
@@ -134,6 +228,24 @@ def save_state(state: State, request: Request, response: Response):
         raise HTTPException(
             422, "Каждый жанр должен иметь уникальное непустое название."
         )
+
+
+def check_revision(db, request, *, allow_new=False):
+    revision, header, stats, _ = library.project(db)
+    match = request.headers.get("if-match")
+    if allow_new and match is None and header == {"genres": [], "annotations": {}}:
+        return
+    if match != revision:
+        raise HTTPException(
+            409,
+            "Проект изменён в другой вкладке. Сохраните резервную копию и обновите страницу.",
+        )
+    return stats
+
+
+@app.put("/api/state")
+def save_state(state: State, request: Request, response: Response):
+    validate_genres(state)
     if any(g not in state.genres for a in state.annotations.values() for g in a):
         raise HTTPException(422, "Неизвестный жанр.")
     if any(
@@ -152,61 +264,281 @@ def save_state(state: State, request: Request, response: Response):
     doc = state.model_dump(exclude_unset=True)
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        old = read_doc(db)
-        match = request.headers.get("if-match")
-        if (match or old != {"genres": [], "annotations": {}}) and match != etag(old):
-            raise HTTPException(
-                409,
-                "Проект изменён в другой вкладке. Сохраните резервную копию и обновите страницу.",
-            )
-        db.execute(
-            "INSERT OR REPLACE INTO state VALUES (1,?)",
-            (json.dumps(doc, ensure_ascii=False),),
-        )
-    response.headers["ETag"] = etag(doc)
+        check_revision(db, request, allow_new=True)
+        response.headers["ETag"] = library.replace(db, DB.parent, doc)
+    for key, marks in state.annotations.items():
+        if any(v != "unknown" for v in marks.values()):
+            audio.remember_digest(DB.parent, key)
     return {"saved": True}
 
 
-@app.put("/api/audio")
-async def upload(request: Request):
-    folder = DB.parent / "audio"
-    folder.mkdir(parents=True, exist_ok=True)
-    h = hashlib.sha256()
-    size = 0
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
-        temp = Path(f.name)
+@app.patch("/api/state")
+def patch_state(changes: Changes, request: Request, response: Response):
+    global pending_import
+    validate_genres(changes)
+    header = changes.model_dump(exclude={"edits", "additions", "batch"})
+    staged = {}
+    if changes.batch:
+        with status_lock:
+            if not pending_import or pending_import[:2] != (DB, changes.batch):
+                raise HTTPException(422, "Выбор файлов устарел. Повторите импорт.")
+            staged = pending_import[2]
+        if not staged.keys() <= {t.key for t in changes.additions}:
+            raise HTTPException(422, "Неполная порция треков.")
+    for key in changes.edits:
+        if not KEY.fullmatch(key):
+            raise HTTPException(422, "Недопустимый идентификатор.")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        stats = check_revision(db, request)
         try:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > audio.MAX_BYTES:
-                    raise HTTPException(413, "Размер файла превышает 512 МиБ.")
-                h.update(chunk)
-                f.write(chunk)
-            f.close()
-            key = h.hexdigest()
-            meta = await run_in_threadpool(audio.install, DB.parent, temp, key)
-            return {"id": key, "info": meta}
+            revision, result = library.change(
+                db, header, stats, changes.additions, changes.edits
+            )
+            if staged:
+                library.queue_links(db, staged)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        finally:
-            f.close()
-            temp.unlink(missing_ok=True)
+        if staged:
+            db.commit()
+            with status_lock:
+                if pending_import and pending_import[1] == changes.batch:
+                    pending_import = None
+            library.publish_links(db, DB.parent)
+    for key in changes.edits:
+        audio.remember_digest(DB.parent, key)
+    response.headers["ETag"] = revision
+    return result
+
+
+class Cleanup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    categories: set[
+        Literal["tracks", "answers", "genres", "trained", "imported", "cache"]
+    ]
+    models: str = ""
+    confirmation: Literal["", "УДАЛИТЬ"] = ""
+    retry: bool = False
+
+
+@app.get("/api/cleanup")
+def cleanup_summary():
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        summary, _ = cleanup.inventory(db, DB.parent)
+        return summary
+
+
+@app.post("/api/cleanup")
+def clean_project(options: Cleanup, request: Request, response: Response):
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        check_revision(db, request)
+        categories = options.categories
+        if options.retry:
+            if categories:
+                raise HTTPException(422, "Повторите только незавершённую очистку.")
+            db.commit()
+            return {"pending": cleanup.drain(db, DB.parent, MODEL, retry=True)}
+        full = options.confirmation == "УДАЛИТЬ"
+        if not categories and not full:
+            raise HTTPException(422, "Выберите данные для удаления.")
+        summary, files = cleanup.inventory(
+            db, DB.parent, include_links="tracks" in categories
+        )
+        if (
+            full or categories.intersection({"trained", "imported"})
+        ) and options.models != summary["models"]:
+            raise HTTPException(
+                412, "Список моделей изменился. Откройте удаление заново."
+            )
+        available = {
+            key
+            for key, n in summary["counts"].items()
+            if n and key not in ("legacy", "unfinished", "orphaned")
+        }
+        if full and not available.issubset(categories):
+            raise HTTPException(412, "Состав данных изменился. Проверьте выбор заново.")
+        # The toolbar only clears the collection, even in a project without genres.
+        if (
+            not full
+            and categories != {"tracks"}
+            and available
+            and available.issubset(categories)
+        ):
+            raise HTTPException(422, "Для полного сброса введите УДАЛИТЬ.")
+        revision = cleanup.reset(db, categories, files, full)
+        db.commit()
+        pending = cleanup.drain(db, DB.parent, MODEL)
+        _, header, stats, _ = library.project(db)
+    if full or "trained" in categories:
+        set_job(status="idle")
+    response.headers["ETag"] = revision
+    return {
+        "revision": revision,
+        "project": header,
+        "stats": stats,
+        "pending": pending,
+        "runs": list_runs(),
+        "job": get_job(),
+    }
+
+
+@app.post("/api/prepare-transfer")
+def prepare_transfer(offset: int = Query(0, ge=0, le=2**53 - 1)):
+    with analysis("transfer") as check:
+        with closing(connect()) as db:
+            rows = db.execute(
+                "SELECT key FROM tracks WHERE id>=? ORDER BY id LIMIT 32", (offset,)
+            ).fetchall()
+        missing = 0
+        for (key,) in rows:
+            check()
+            if not audio.remember_digest(DB.parent, key, check):
+                missing += 1
+        return {"processed": len(rows), "missing": missing}
+
+
+@app.get("/api/tracks")
+def tracks(
+    size: int = Query(25, ge=1, le=200),
+    page: int = Query(0, ge=0),
+    kind: int = Query(0, ge=0, le=3),
+    query: str = Query("", max_length=1024),
+    genre: int | None = None,
+    answer: Answer = "yes",
+    anchor: int | None = Query(None, ge=0, le=2**53 - 1),
+    move: int = Query(0, ge=-1, le=1),
+):
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        try:
+            result = library.track_page(
+                db,
+                size=size,
+                page=page,
+                kind=kind,
+                query=query,
+                genre=genre,
+                answer=answer,
+                anchor=anchor,
+                move=move,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    for track in result["rows"]:
+        try:
+            track["info"] = {
+                k: v for k, v in metadata(track["key"]).items() if k != "peaks"
+            }
+        except HTTPException:
+            track["info"] = {"missing": True}
+    return result
+
+
+@app.get("/api/genres/{genre}")
+def genre_details(genre: int):
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        if not 0 <= genre < len(library.project(db)[1]["genres"]):
+            raise HTTPException(404, "Жанр не найден.")
+        return library.genre_details(db, genre)
+
+
+def link_selected(path, **options):
+    try:
+        return audio.link_file(DB.parent, path, **options)
+    except OverflowError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            422, "Файл недоступен. Проверьте путь и доступ к диску."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.put("/api/audio")
+def upload(request: Request):
+    global pending_import
+    # Only the trusted native file picker can set ASGI state. Never accept paths
+    # from HTTP headers, JSON, or the editable project document.
+    if getattr(request.state, "source", None):
+        return link_selected(request.state.source)
+    paths = getattr(request.state, "sources", None)
+    if not paths:
+        raise HTTPException(403, "Добавляйте треки через MAEST Head Lab.exe.")
+    results = []
+    staged = {}
+    with analysis("import") as check:
+        legacy = audio.legacy_sizes(DB.parent)
+        for path in paths:
+            check()
+            try:
+                result = link_selected(path, legacy=legacy, check=check, staged=staged)
+            except HTTPException as exc:
+                if exc.status_code == 409:
+                    raise
+                result = {"error": exc.detail}
+            results.append(dict(result, name=Path(path).name))
+        check()
+        if staged:
+            # Existing tracks can be relinked immediately. New links wait for PATCH.
+            with closing(connect()) as db, db:
+                slots = ",".join("?" for _ in staged)
+                existing = db.execute(
+                    "SELECT key FROM tracks WHERE key IN (" + slots + ")", tuple(staged)
+                ).fetchall()
+                if existing:
+                    library.queue_links(
+                        db, {key: staged.pop(key) for (key,) in existing}
+                    )
+                    db.commit()
+                    library.publish_links(db, DB.parent)
+        if staged:
+            token = uuid4().hex
+            with status_lock:
+                check()
+                pending_import = (DB, token, staged)
+            results[0]["batch"] = token
+    return results
+
+
+def metadata(key, *, peaks=False, check=lambda: None):
+    try:
+        return audio.cache_info(DB.parent, key, peaks=peaks, check=check)
+    except (OSError, ValueError) as e:
+        raise HTTPException(
+            404, "Аудиофайл недоступен или изменился. Повторите импорт."
+        ) from e
 
 
 @app.get("/api/audio/{key}/info")
-def metadata(key: str):
-    try:
-        return audio.cache_info(DB.parent, key)
-    except (OSError, ValueError) as e:
-        raise HTTPException(404, "Аудиофайл недоступен. Повторите импорт.") from e
+def peaks(key: str, task: str = ""):
+    with analysis(task) as check:
+        return metadata(key, peaks=True, check=check)
 
 
 @app.get("/api/audio/{key}")
-def playback(key: str, pcm: bool = False):
+def playback(key: str, request: Request, pcm: bool = False):
     info = metadata(key)
-    if pcm:
-        return FileResponse(audio.preview(DB.parent, key), media_type="audio/wav")
-    return FileResponse(audio.path_for(DB.parent, key), media_type=info["mime"])
+    path = audio.path_for(DB.parent, key)
+    if not pcm:
+        return FileResponse(path, media_type=info["mime"])
+    requested = request.headers.get("range")
+    try:
+        chunks, start, end, total = audio.preview(path, info, requested)
+    except ValueError as exc:
+        raise HTTPException(416, str(exc)) from exc
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(end - start)}
+    if requested:
+        headers["Content-Range"] = f"bytes {start}-{end - 1}/{total}"
+    return StreamingResponse(
+        chunks,
+        status_code=206 if requested else 200,
+        media_type="audio/wav",
+        headers=headers,
+    )
 
 
 def resolve_run(ident):
@@ -282,22 +614,39 @@ def status():
 
 
 @app.get("/api/ready")
-def ready():
+def ready(summary: bool = False):
+    if summary:
+        with closing(connect()) as db:
+            db.execute("BEGIN")
+            marked = library.labelled_state(db)
+        return readiness(marked, DB.parent)
     state = get_state()
     return dict(readiness(state, DB.parent), source=fingerprint(state))
 
 
 @app.get("/api/groups")
 def group_counts():
-    return positive_groups(get_state())
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        return positive_groups(library.labelled_state(db))
+
+
+def project_fingerprint():
+    global cached_fingerprint
+    with fingerprint_lock, closing(connect()) as db:
+        db.execute("BEGIN")
+        identity = (DB, library.project(db)[2]["dataset_revision"])
+        if cached_fingerprint is None or cached_fingerprint[0] != identity:
+            cached_fingerprint = (identity, fingerprint(library.read_doc(db)))
+        return cached_fingerprint[1]
 
 
 @app.get("/api/runs/{ident}")
 def report(ident: str):
     path = resolve_run(ident)
     info = describe(path)
-    info["stale"] = not info.get("imported") and info.get("source") != fingerprint(
-        get_state()
+    info["stale"] = (
+        not info.get("imported") and info.get("source") != project_fingerprint()
     )
     for field in ("evaluation", "history", "baseline"):
         f = path / "head" / (field + ".json")
@@ -369,9 +718,11 @@ def validate_model(config):
 
 @app.post("/api/train", status_code=202)
 def train(config: Train, request: Request):
-    state = get_state()
-    if request.headers.get("if-match", etag(state)) != etag(state):
-        raise HTTPException(409, "Данные изменились. Обновите страницу.")
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        if "if-match" in request.headers:
+            check_revision(db, request)
+        state = library.read_doc(db)
     check = readiness(state, DB.parent)
     if not check["ready"]:
         raise HTTPException(422, check["message"])
@@ -406,23 +757,34 @@ def train(config: Train, request: Request):
 
 
 @app.post("/api/infer")
-def inference(config: Inference):
-    validate_model(config)
-    if config.track not in get_state().get("names", {}):
-        raise HTTPException(404, "Выберите импортированный трек.")
-    try:
-        audio.check_duration(metadata(config.track)["duration"])
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    run_dir = resolve_run(config.run) / "head" if config.run else None
-    if not busy.acquire(False):
-        raise HTTPException(409, "Модель уже занята.")
-    try:
-        return workflow.score(DB.parent, MODEL, config.device, config.track, run_dir)
-    except Exception as e:
-        raise HTTPException(422, str(e)) from e
-    finally:
-        busy.release()
+def inference(config: Inference, task: str = ""):
+    with analysis(task) as check:
+        validate_model(config)
+        with closing(connect()) as db:
+            if not db.execute(
+                "SELECT 1 FROM tracks WHERE key=?", (config.track,)
+            ).fetchone():
+                raise HTTPException(404, "Выберите импортированный трек.")
+        try:
+            audio.check_duration(metadata(config.track)["duration"])
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        run_dir = resolve_run(config.run) / "head" if config.run else None
+        check()
+        if not busy.acquire(False):
+            raise HTTPException(409, "Модель уже занята.")
+        try:
+            result = workflow.score(
+                DB.parent, MODEL, config.device, config.track, run_dir, check
+            )
+            check()
+            return result
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(422, str(e)) from e
+        finally:
+            busy.release()
 
 
 @app.get("/api/catalog")

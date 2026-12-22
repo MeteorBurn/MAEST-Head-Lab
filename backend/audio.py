@@ -1,11 +1,13 @@
-"""Local, content-addressed recordings. Measure peaks from actual samples."""
+"""Read selected originals in place. Older projects may still have managed audio."""
 
 import hashlib
 import json
 import math
 import os
 import re
+import struct
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -32,13 +34,74 @@ def check_duration(seconds):
         raise ValueError("Для распознавания и обучения нужен фрагмент от 0,5 секунды.")
 
 
-def path_for(root, key):
+def _read_link(link):
+    item = json.loads(link.read_text("utf8"))
+    if (
+        not isinstance(item, dict)
+        or not isinstance(item.get("path"), str)
+        or not Path(item["path"]).is_absolute()
+        or not isinstance(item.get("stamp"), list)
+        or len(item["stamp"]) != 3
+        or not all(type(n) is int for n in item["stamp"])
+    ):
+        raise ValueError("Повреждена ссылка на трек.")
+    return item
+
+
+def _source(root, key):
     if not KEY.fullmatch(key):
         raise ValueError("Недопустимый идентификатор аудио.")
-    return root / "audio" / key
+    link = root / "links" / (key + ".json")
+    if not link.exists():
+        path = root / "audio" / key
+        if path.is_file() and not _legacy_matches(path):
+            raise ValueError(
+                "Повреждена локальная копия. Добавьте исходный файл заново."
+            )
+        return path, None
+    item = _read_link(link)
+    path = Path(item["path"])
+    if _stamp(path) != item["stamp"]:
+        raise ValueError("Исходный файл изменился. Повторите импорт.")
+    info = item.get("info")
+    if (
+        not isinstance(info, dict)
+        or not isinstance(info.get("format"), str)
+        or info["format"] not in MIMES
+        or info.get("mime") != MIMES[info["format"]]
+        or not isinstance(info.get("subtype"), str)
+        or type(info.get("duration")) not in (float, int)
+        or not 0 < info["duration"] <= MAX_SECONDS
+        or type(info.get("rate")) is not int
+        or not 8000 <= info["rate"] <= 384000
+        or type(info.get("channels")) is not int
+        or not 1 <= info["channels"] <= 8
+    ):
+        raise ValueError("Повреждены сведения о треке.")
+    return path, info
 
 
-def properties(path):
+def path_for(root, key):
+    return _source(root, key)[0]
+
+
+def _stamp(path):
+    stat = path.stat()
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ino]
+
+
+def _write_json(path, data):
+    path.parent.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        f.write(json.dumps(data, ensure_ascii=False).encode())
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def properties(path, *, peaks=True, check=lambda: None):
     try:
         with sf.SoundFile(path) as f:
             if f.format not in MIMES or not (
@@ -58,23 +121,26 @@ def properties(path):
                 "duration": f.frames / f.samplerate,
                 "mime": MIMES[f.format],
             }
+            if not peaks:
+                return res
             width = math.ceil(f.frames / 720)
-            peaks = []
+            maxima = []
             for block in f.blocks(
                 blocksize=width * 16, dtype="float32", always_2d=True
             ):
-                values = np.abs(block).max(axis=1)
+                check()
+                values = np.abs(block).reshape(-1)
                 if not np.isfinite(values).all():
                     raise ValueError("Повреждённые отсчёты аудио.")
-                peaks.extend(
+                maxima.extend(
                     np.maximum.reduceat(
-                        values, np.arange(0, len(values), width)
+                        values, np.arange(0, len(values), width * f.channels)
                     ).tolist()
                 )
-            if not peaks:
+            if not maxima:
                 raise ValueError("Аудиоданные отсутствуют.")
-            scale = 255 / max(1e-9, max(peaks))
-            res["peaks"] = [round(x * scale) for x in peaks]
+            scale = 255 / max(1e-9, max(maxima))
+            res["peaks"] = [round(x * scale) for x in maxima]
             return res
     except (sf.LibsndfileError, RuntimeError) as e:
         raise ValueError(
@@ -82,62 +148,219 @@ def properties(path):
         ) from e
 
 
-def cache_info(root, key, info=None):
-    path = path_for(root, key)
+def cache_info(root, key, *, peaks=False, check=lambda: None):
+    path, header = _source(root, key)
+    if header and not peaks:
+        return header
     if not path.is_file():
         raise FileNotFoundError(key)
     folder = root / "metadata"
     where = folder / (key + ".json")
-    if info is None and where.exists():
+    if where.exists():
         try:
             cached = json.loads(where.read_text("utf8"))
             duration = cached.get("duration") if isinstance(cached, dict) else None
-            if type(duration) in (float, int) and 0 < duration <= MAX_SECONDS:
+            if (
+                type(duration) in (float, int)
+                and 0 < duration <= MAX_SECONDS
+                and (not peaks or cached.get("peaks"))
+            ):
                 return cached
         except (json.JSONDecodeError, UnicodeError):
             pass
-    info = info or properties(path)
-    folder.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
-        f.write(json.dumps(info).encode())
-    os.replace(f.name, where)
+    info = properties(path, peaks=peaks, check=check)
+    if path_for(root, key) != path:
+        raise ValueError("Источник изменился во время чтения.")
+    _write_json(where, info)
     return info
 
 
-def install(root, temp, key):
-    path = path_for(root, key)
-    info = properties(temp)
-    if path.exists():
-        with path.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != key:
-                raise ValueError(
-                    "Контрольная сумма локальной копии не совпала. Проверьте папку audio."
-                )
-    else:
-        os.replace(temp, path)
-    return cache_info(root, key, info)
+def _digest(path, check):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            check()
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def preview(root, key):
-    """PCM fallback for browsers lacking AIFF, high bit depth or FLAC support."""
-    source = path_for(root, key)
-    folder = root / "preview"
-    folder.mkdir(exist_ok=True)
-    target = folder / (key + ".wav")
-    if target.is_file():
-        return target
-    with tempfile.NamedTemporaryFile(dir=folder, suffix=".wav", delete=False) as f:
-        tmp = Path(f.name)
+@lru_cache(maxsize=4096)
+def _verified_legacy(path, stamp):
+    return _digest(path, lambda: None) == path.name and tuple(_stamp(path)) == stamp
+
+
+def _legacy_matches(path):
+    return _verified_legacy(path, tuple(_stamp(path)))
+
+
+def remember_digest(root, key, check=lambda: None):
+    """Pin an annotated recording while the original is available, not on bulk import."""
+    link = root / "links" / (key + ".json")
+    if not link.is_file():
+        return (root / "audio" / key).is_file()
     try:
-        with (
-            sf.SoundFile(source) as inp,
-            sf.SoundFile(
-                tmp, "w", inp.samplerate, min(2, inp.channels), subtype="PCM_16"
-            ) as out,
-        ):
-            for block in inp.blocks(blocksize=65536, dtype="float32", always_2d=True):
-                out.write(block[:, :2])
-        os.replace(tmp, target)
-        return target
-    finally:
-        tmp.unlink(missing_ok=True)
+        item = _read_link(link)
+        if item.get("sha256") or item["stamp"][0] <= 131072:
+            return True
+        path = Path(item["path"])
+        if _stamp(path) != item["stamp"]:
+            return False
+        digest = _digest(path, check)
+        if _stamp(path) == item["stamp"] and _read_link(link) == item:
+            _write_json(link, dict(item, sha256=digest))
+            return True
+    except (OSError, ValueError):
+        # An offline disk must not prevent saving annotations.
+        pass
+    return False
+
+
+def legacy_sizes(root):
+    folder = root / "audio"
+    if not folder.is_dir():
+        return set()
+    with os.scandir(folder) as entries:
+        return {
+            e.stat().st_size for e in entries if KEY.fullmatch(e.name) and e.is_file()
+        }
+
+
+def _identity(root, path, stamp, legacy, check, staged):
+    # Small files and legacy projects use a full SHA. Only read three windows
+    # on the common path; a matching sample alone never merges two live files.
+    size = stamp[0]
+    if size <= 131072:
+        full = _digest(path, check)
+        return full, full
+    sample = hashlib.sha256(b"headlab-link-v1" + size.to_bytes(8, "little"))
+    with path.open("rb") as stream:
+        for offset in (0, size // 2, size - 16384):
+            stream.seek(offset)
+            sample.update(stream.read(16384))
+    key = sample.hexdigest()
+    link = root / "links" / (key + ".json")
+    old = staged.get(key)
+    if old is None and link.exists():
+        old = _read_link(link)
+    if old is not None:
+        previous = Path(old["path"])
+        if stamp == old["stamp"] and previous == path:
+            return key, old.get("sha256")
+        full = _digest(path, check)
+        if old.get("sha256"):
+            if full == old["sha256"]:
+                return key, full
+        elif previous.is_file() and _stamp(previous) == old["stamp"]:
+            if _digest(previous, check) == full and _stamp(previous) == old["stamp"]:
+                return key, full
+        elif stamp == old["stamp"] and not previous.exists():
+            # Renamed in place, same file ID and timestamp.
+            return key, full
+        else:
+            raise ValueError(
+                "Нет контрольной суммы исходника. Верните оригинал и подготовьте перенос в настройках."
+            )
+        return full, full
+    if size in legacy:
+        full = _digest(path, check)
+        if (root / "audio" / full).is_file():
+            return full, full
+    return key, None
+
+
+def link_file(root, source, *, legacy=None, check=lambda: None, staged=None):
+    path = Path(source).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError("Выберите аудиофайл.")
+    stamp = _stamp(path)
+    if stamp[0] > MAX_BYTES:
+        raise OverflowError("Размер файла превышает 512 МиБ.")
+    info = properties(path, peaks=False)
+    if legacy is None:
+        legacy = legacy_sizes(root)
+    pending = {} if staged is None else staged
+    key, digest = _identity(root, path, stamp, legacy, check, pending)
+    check()
+    if _stamp(path) != stamp:
+        raise ValueError("Файл изменился при импорте. Попробуйте ещё раз.")
+    result = {"id": key, "info": info}
+    link = root / "links" / (key + ".json")
+    if key in pending:
+        if digest:
+            pending[key]["sha256"] = digest
+        return result
+    if link.exists():
+        try:
+            current = path_for(root, key)
+        except (ValueError, OSError):
+            current = None
+        if current is not None:
+            return result
+    else:
+        managed = root / "audio" / key
+        if managed.is_file() and _legacy_matches(managed):
+            return result
+    item = {"path": str(path), "stamp": stamp, "info": info}
+    if digest:
+        item["sha256"] = digest
+    if staged is None:
+        _write_json(link, item)
+    else:
+        staged[key] = item
+    return result
+
+
+def preview(path, info, byte_range):
+    """Decode only the requested PCM region; never create a preview file."""
+    channels = min(info["channels"], 2)
+    rate = info["rate"]
+    stride = channels * 2
+    size = round(info["duration"] * rate) * stride
+    header = struct.pack(
+        "<4sI8sIHHIIHH4sI",
+        b"RIFF",
+        size + 36,
+        b"WAVEfmt ",
+        16,
+        1,
+        channels,
+        rate,
+        rate * stride,
+        stride,
+        16,
+        b"data",
+        size,
+    )
+    total = len(header) + size
+    start, end = 0, total
+    if byte_range:
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", byte_range)
+        if not match:
+            raise ValueError("Некорректный диапазон.")
+        start = int(match[1])
+        if match[2]:
+            end = min(total, int(match[2]) + 1)
+        if start >= end:
+            raise ValueError("Диапазон вне файла.")
+
+    def chunks():
+        if start < len(header):
+            yield header[start:end]
+        if end <= len(header):
+            return
+        frame, skip = divmod(max(start - len(header), 0), stride)
+        remaining = end - max(start, len(header))
+        with sf.SoundFile(path) as inp:
+            inp.seek(frame)
+            while remaining > 0:
+                count = min(65536, math.ceil((remaining + skip) / stride))
+                samples = inp.read(count, dtype="float32", always_2d=True)
+                if not len(samples):
+                    break
+                pcm = np.clip(samples[:, :channels] * 32768, -32768, 32767)
+                data = pcm.astype("<i2").tobytes()[skip : skip + remaining]
+                yield data
+                remaining -= len(data)
+                skip = 0
+
+    return chunks(), start, end, total

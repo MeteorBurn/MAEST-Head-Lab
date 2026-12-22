@@ -20,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from backend import audio
 from backend.config import SHA
 from backend.dataset import fingerprint
 
@@ -102,6 +103,21 @@ def launched(root, checkpoint):
 
 
 def verify(page, root, checkpoint):
+    # Chromium doesn't expose local paths. Authorize only the WAV fixtures
+    # created by this test, just as the desktop host forwards selected files.
+    def link_fixtures(names):
+        selected = [root / name for name in names]
+        assert all(
+            p.resolve().parent == root.resolve() and p.suffix == ".wav"
+            for p in selected
+        )
+        return [audio.link_file(root, path) for path in selected]
+
+    page.expose_function("linkFixtures", link_fixtures)
+    page.add_init_script(
+        "window.linkAudio = files => window.linkFixtures(files.map(f => f.name))"
+    )
+
     def button(code):
         return page.locator(f'[data-act="{code}"]:visible').first
 
@@ -187,6 +203,224 @@ def verify(page, root, checkpoint):
         expect(guide).to_be_hidden()
         expect(button("rail") if narrow else trigger).to_be_focused()
 
+    def check_cancel():
+        page.evaluate("""() => {
+            const link = window.linkAudio;
+            window.linkAudio = () => new Promise(resolve => {
+                window.completeImport = () => {
+                    window.linkAudio = link;
+                    resolve([{ id: '0'.repeat(64), info: {} }]);
+                };
+            });
+            void addFiles([new File([], 'stopped.wav')]);
+        }""")
+        click("stopImport")
+        page.evaluate("() => window.completeImport()")
+        expect(button("stopImport")).to_have_count(0)
+        assert not page.request.get(url + "/api/state").json().get("names")
+        print("PASS cancelled import ignores late results")
+
+    def check_overlapping_tasks():
+        page.evaluate("""() => {
+            const link = window.linkAudio;
+            window.linkAudio = () => new Promise(resolve => {
+                window.finishBatch = () => {
+                    window.linkAudio = link;
+                    resolve([{id: chosen().key, info: {}}]);
+                };
+            });
+            void addFiles([{name: chosen().name}]);
+            saveTask = new Promise(resolve => {
+                window.finishSave = () => { saveTask = null; resolve(); };
+            });
+            void infer();
+            void infer();
+        }""")
+        expect(button("stopAnalysis")).to_be_visible()
+        expect(button("stopImport")).to_be_visible()
+        page.set_viewport_size({"width": 320, "height": 700})
+        page.wait_for_timeout(180)
+        layout("simultaneous import and analysis")
+        click("stopAnalysis")
+        page.evaluate("window.finishSave()")
+        expect(button("stopAnalysis")).to_have_count(0)
+        expect(button("stopImport")).to_be_visible()
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.wait_for_timeout(180)
+        group = page.locator("#group")
+        group.focus()
+        group.evaluate("el => el.setSelectionRange(1, 3)")
+        page.evaluate("window.finishBatch()")
+        expect(button("stopImport")).to_have_count(0)
+        expect(group).to_be_focused()
+        assert group.evaluate("el => [el.selectionStart, el.selectionEnd]") == [1, 3]
+        expect(page.locator("#failure")).to_be_hidden()
+        print("PASS independent cancellation and focus at end of import")
+
+    def check_row_labels():
+        genre = page.locator("#quickGenre")
+        genre.select_option("0")
+        # Measure the loading state in the click task, before even a cached API reply.
+        page.evaluate("""() => {
+            window.playerNodes = [...document.querySelectorAll('footer.player,.trackctrl,#vol')];
+            window.playerBounds = () => ['.player','.trackctrl','.timeline','.volume'].map(q => {
+                const r = document.querySelector(q).getBoundingClientRect();
+                return [r.top, r.height];
+            });
+            window.beforeSwitch = playerBounds();
+            window.addEventListener('click', () => {
+                if (document.getElementById('loadingWave')) window.whileLoading = playerBounds();
+            }, {once:true});
+        }""")
+        click("listen:1")
+        expect(page.locator(".player h2")).to_contain_text("Трек 1")
+        expect(button("listen:1")).to_have_attribute("title", "Пауза")
+        expect(page.locator("#wave")).to_be_visible()
+        assert page.evaluate("window.whileLoading") == page.evaluate(
+            "window.beforeSwitch"
+        )
+        assert page.evaluate("playerBounds()") == page.evaluate("window.beforeSwitch")
+        wave = page.locator("#wave").element_handle()
+        click("mark:2:yes")
+        assert page.evaluate("playerNodes.every(n => n.isConnected)")
+        assert wave.evaluate("node => node.isConnected")
+        click("loop")
+        expect(page.locator("#player")).to_have_js_property("loop", True)
+        click("loop")
+        click("mute")
+        expect(page.locator("#vol")).to_have_value("0")
+        click("mute")
+        expect(page.locator("#vol")).to_have_value("72")
+        assert wave.evaluate("node => node.isConnected")
+        expect(page.locator("#player")).to_have_js_property("paused", False)
+        expect(page.locator(".player h2")).to_contain_text("Трек 1")
+        expect(button("decide:0:unknown")).to_have_attribute("aria-pressed", "true")
+        click("listen:1")
+        expect(page.locator("#player")).to_have_js_property("paused", True)
+        genre.select_option("1")
+        button("mark:2:no").press("Enter")
+        saved()
+        click("track:2")
+        expect(button("decide:0:yes")).to_have_attribute("aria-pressed", "true")
+        expect(button("decide:1:no")).to_have_attribute("aria-pressed", "true")
+        doc = page.request.get(url + "/api/state").json()
+        track = next(k for k, name in doc["names"].items() if "Трек 2" in name)
+        assert doc["annotations"][track] == {"Минимал": "yes", "Dub Techno": "no"}
+        click("decide:1:unknown")
+        expect(button("mark:2:unknown")).to_have_attribute("aria-pressed", "true")
+        genre.select_option("0")
+        click("mark:2:unknown")
+        saved()
+        click("track:0")
+        expect(page.locator("#wave")).to_be_visible()
+        print("PASS row playback, per-genre labels, persistence and inspector sync")
+
+    def check_wave_retry():
+        # Hold the first response, then let it arrive after another track is selected.
+        page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = (url, opts) => {
+                if (!url.includes('/info?task=')) return original(url, opts);
+                window.fetch = original;
+                return new Promise(resolve => {
+                    window.finishWave = () => resolve(Response.json({peaks: [42]}));
+                });
+            };
+        }""")
+        click("track:3")
+        expect(button("stopWave")).to_be_visible()
+        click("stopWave")
+        expect(button("retryWave")).to_be_visible()
+        click("retryWave")
+        expect(page.locator("#wave")).to_be_visible()
+        click("track:0")
+        page.evaluate("window.finishWave()")
+        expect(page.locator("#wave")).to_be_visible()
+        assert page.evaluate(
+            "playerNodes.every(n => n.isConnected) && chosen().peaks.length > 1"
+        )
+        print("PASS stable player on load, cancellation, retry and late waveform")
+
+    def check_selection():
+        page.evaluate("""() => {
+            const fetchNow = window.fetch;
+            window.fetch = async (url, opts) => {
+                if (!url.startsWith('/api/tracks?')) return fetchNow(url, opts);
+                window.fetch = fetchNow;
+                const reply = await fetchNow(url, opts);
+                return new Promise(resolve => { window.finishFilter = () => resolve(reply); });
+            };
+            window.filterTask = act('filter:1');
+        }""")
+        page.wait_for_function("() => !!window.finishFilter")
+        click("listen:5")
+        page.evaluate("async () => { finishFilter(); await filterTask; }")
+        expect(page.locator(".player h2")).to_contain_text("Трек 5")
+        expect(page.locator("#player")).to_have_js_property("paused", False)
+        click("play")
+        click("filter:0")
+        expect(button("filter:0")).to_have_attribute("aria-pressed", "true")
+        click("track:0")
+        page.evaluate("seek(2)")
+        page.fill("#search", "Трек 5")
+        expect(page.locator(".tracks tbody tr")).to_have_count(1)
+        click("track:5")
+        page.fill("#search", "")
+        expect(page.locator(".tracks tbody tr")).to_have_count(6)
+        click("track:0")
+        expect(page.locator("#readTime")).to_have_text("00:02")
+        assert abs(page.locator("#player").evaluate("el=>el.currentTime") - 2) < 0.1
+        page.evaluate("seek(0)")
+        print("PASS delayed filter and position after reloading track rows")
+
+    def check_backups(state_url, key):
+        def export():
+            with page.expect_download() as result:
+                click("backup")
+            return json.loads(result.value.path().read_text(encoding="utf8"))
+
+        def fail_write(route):
+            if route.request.method == "PATCH":
+                route.fulfill(status=500, json={"detail": "Test write failed"})
+            else:
+                route.continue_()
+
+        page.route("**/api/state", fail_write)
+        click("mark:62:yes")
+        expect(page.locator("#failure")).to_contain_text("Test write failed")
+        assert export()["annotations"][key]["Dub"] == "yes"
+        assert page.request.get(state_url).json()["annotations"][key]["Dub"] == "no"
+        page.route("**/api/state?backup=true", lambda r: r.fulfill(status=500))
+        partial = export()
+        assert partial["partial"]
+        local = partial["local_changes"]
+        assert local["edits"][key]["marks"][local["genre_ids"][0]] == "yes"
+        page.unroute("**/api/state?backup=true")
+        page.unroute("**/api/state")
+        click("retry")
+        saved()
+        click("genres")
+        expect(page.locator("#yesGroups")).not_to_have_text("…")
+        remote = page.request.get(state_url)
+        doc = remote.json()
+        doc["genres"].append("Trance")
+        doc["annotations"][key]["Trance"] = "yes"
+        assert page.request.put(
+            state_url, data=doc, headers={"If-Match": remote.headers["etag"]}
+        ).ok
+        click("addgenre")
+        page.fill("#newgenre", "Ambient")
+        click("confirmgenre")
+        expect(page.locator("#failure")).to_be_visible()
+        conflict = export()
+        assert conflict["annotations"][key]["Trance"] == "yes"
+        assert "Ambient" not in conflict["annotations"][key]
+        assert conflict["local_changes"]["genres"][-1] == "Ambient"
+        assert conflict["local_changes"]["genre_ids"][-1] != conflict["genre_ids"][-1]
+        print(
+            "PASS independent backup after failed write, unavailable database and conflicting genres"
+        )
+
     def layout(label):
         # Test document, scrollable panes and real interactive controls, allowing
         # the intended vertical scroll and truncated long metadata.
@@ -196,6 +430,16 @@ def verify(page, root, checkpoint):
             "els=>els.filter(e=>e.clientWidth>0 && e.scrollWidth>e.clientWidth+2).map(e=>[e.className,e.clientWidth,e.scrollWidth])"
         )
         assert not over, (label, page.viewport_size, over)
+        if label in ("annotate", "analyze"):
+            player = page.locator("footer.player")
+            expect(player).to_be_in_viewport(ratio=1)
+            bounds = player.bounding_box()
+            assert (
+                abs(bounds["y"] + bounds["height"] - page.viewport_size["height"]) <= 1
+            )
+            assert bounds["height"] <= (64 if page.viewport_size["width"] > 720 else 90)
+        if label == "annotate":
+            expect(page.locator("#quickGenre")).to_be_visible()
 
     files = []
     for i in range(6):
@@ -208,6 +452,7 @@ def verify(page, root, checkpoint):
         page.goto(url)
         expect(page.locator(".start")).to_be_visible()
         layout("empty")
+        check_cancel()
         dialogs = []
 
         def record_dialog(chooser):
@@ -221,7 +466,11 @@ def verify(page, root, checkpoint):
         expect(page.get_by_role("dialog", name="Справка")).to_be_visible()
         page.keyboard.press("Escape")
         click("rail")
-        for selector in [".rail > .btn", ".start .btn", ".guide [data-act=import]"]:
+        for selector in [
+            ".rail > [data-act=import]",
+            ".start .btn",
+            ".guide [data-act=import]",
+        ]:
             choose_audio(selector).set_files([])
             page.keyboard.press("Space")
             page.keyboard.press("Enter")
@@ -245,11 +494,40 @@ def verify(page, root, checkpoint):
         page.remove_listener("filechooser", record_dialog)
         print("PASS import buttons, cancel, keyboard, drop and empty annotation")
         expect(page.locator("#wave")).to_be_visible()
-        expect(page.locator(".stats .stat .value").first).to_have_text("6")
+        expect(button("filter:0").locator(".count")).to_have_text("6")
+        expect(page.locator(".collection-progress")).to_contain_text("Готово 0 из 6")
+        expect(button("filter:0")).to_have_attribute("aria-pressed", "true")
+        settings = button("settings")
+        settings.press("Enter")
+        expect(page.locator("#project")).to_be_focused()
+        expect(page.locator(".modal .path")).to_be_hidden()
+        page.locator(".modal summary").first.press("Enter")
+        expect(page.locator(".modal details").first).to_contain_text("Всего треков")
+        page.locator(".modal summary").last.press("Space")
+        expect(page.locator(".modal .path")).to_be_visible()
+        click("transfer")
+        expect(page.locator("#transferStatus")).to_contain_text("Подготовлено 6 из 6")
+        page.fill("#nepochs", "201")
+        click("apply")
+        expect(page.locator("#nepochs")).to_be_focused()
+        expect(page.locator("#epochError")).to_be_visible()
+        page.fill("#nepochs", "200")
+        expect(page.locator("#epochError")).to_be_hidden()
+        page.keyboard.press("Escape")
+        expect(settings).to_be_focused()
+        print("PASS project summary, advanced settings, validation and keyboard focus")
+        assert not (root / "audio").exists() and not (root / "preview").exists()
+        assert len(list((root / "metadata").glob("*.json"))) == 1
+        check_overlapping_tasks()
+        check_row_labels()
+        check_wave_retry()
+        check_selection()
         click("play")
         expect(page.locator("#readTime")).not_to_have_text("00:00", timeout=6000)
         click("play")
-        page.locator("#wave").click(position={"x": 180, "y": 42})
+        wave = page.locator("#wave")
+        wave.click()
+        assert abs(page.locator("#player").evaluate("el => el.currentTime") - 2) < 0.1
         click("tab:2")
         page.fill("#memo", "Проверка <тега> & сохранения")
         saved()
@@ -339,7 +617,16 @@ def verify(page, root, checkpoint):
     fixture(root, doc)
     with launched(root, checkpoint) as url:
         page.goto(url)
-        expect(page.locator(".stats .stat .value").nth(1)).to_have_text("6")
+        expect(page.locator(".collection-progress")).to_contain_text("Готово 6 из 6")
+        expect(page.locator(".collection-progress .cyan")).to_have_text("100%")
+        click("settings")
+        page.locator(".modal summary").first.click()
+        for answer in ("Да", "Нет"):
+            row = page.locator(".modal .detail-row").filter(
+                has_text=f"Ответы «{answer}»"
+            )
+            expect(row.locator("span").last).to_have_text("6")
+        page.keyboard.press("Escape")
         click("tab:2")
         expect(page.locator("#memo")).to_have_value("Проверка <тега> & сохранения")
         click("tab:0")
@@ -349,8 +636,16 @@ def verify(page, root, checkpoint):
         click("focus:1")
         expect(page.locator(".drawer-body")).to_contain_text("Dub Techno")
         click("export")
+        archive = page.locator('a[href$="head.zip"]')
+        weights = page.locator('a[href$="custom-head.safetensors"]')
+        expect(archive).to_be_visible()
+        expect(weights).to_be_hidden()
+        page.locator(".space summary").press("Enter")
+        expect(weights).to_be_visible()
+        page.locator(".space summary").press("Enter")
+        expect(weights).to_be_hidden()
         with page.expect_download() as d:
-            page.locator('a[href$="head.zip"]').click()
+            archive.click()
         with zipfile.ZipFile(d.value.path()) as z:
             assert sorted(z.namelist()) == [
                 "custom-head.json",
@@ -442,6 +737,18 @@ def verify(page, root, checkpoint):
         page.set_viewport_size({"width": 1366, "height": 768})
         short = root / "Short - Pulse.wav"
         sf.write(short, np.zeros(4000, dtype="float32"), 16000)
+        # The delayed resize must not request the old selection over the imported track.
+        page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {
+                if (url.startsWith('/api/tracks?')) {
+                    window.fetch = original;
+                    window.dispatchEvent(new Event('resize'));
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                }
+                return original(url, opts);
+            };
+        }""")
         page.set_input_files("#files", short)
         expect(page.locator(".player h2")).to_contain_text("Pulse")
         click("decide:0:yes")
@@ -454,6 +761,130 @@ def verify(page, root, checkpoint):
         expect(page.locator(".drawer")).to_contain_text(short.name)
         print("PASS short audio is imported and blocked for ML")
         expect(page.locator("#failure")).to_be_hidden()
+
+        click("annotate")
+        page.fill("#search", "Short")
+        expect(page.locator(".tracks tbody tr")).to_have_count(1)
+        state_url = url + "/api/state"
+        before = page.request.get(state_url).json()
+        assert len(before["names"]) > 1
+        click("clearTracks")
+        expect(page.locator("#overlay b")).to_have_text(str(len(before["names"])))
+        page.keyboard.press("Escape")
+        assert page.request.get(state_url).json() == before
+        click("clearTracks")
+        click("confirmClear")
+        expect(page.locator(".start [data-act=import]")).to_be_visible()
+        page.reload()
+        expect(page.locator(".start [data-act=import]")).to_be_visible()
+        empty = page.request.get(state_url).json()
+        for field in ("names", "annotations", "notes", "groups"):
+            assert empty[field] == {}
+        for field in ("genres", "title", "epochs", "device"):
+            assert empty[field] == before[field]
+        page.set_input_files("#files", short)
+        expect(page.locator(".player h2")).to_contain_text("Pulse")
+        page.wait_for_function("!importing && state()[0] === 1")
+        assert page.evaluate("chosen().marks.every(m => m === 'unknown')")
+        print("PASS cancel, clear filtered collection, reload and reimport")
+
+        click("decide:0:yes")
+        saved()
+        click("settings")
+        page.fill("#project", "Черновик")
+        click("cleanup")
+        expect(button("cleanupReview")).to_be_disabled()
+        answers = page.locator('#cleanupOptions input[value="answers"]')
+        genres = page.locator('#cleanupOptions input[value="genres"]')
+        genres.check()
+        expect(answers).to_be_checked()
+        expect(answers).to_be_disabled()
+        genres.uncheck()
+        expect(answers).not_to_be_checked()
+        page.keyboard.press("Escape")
+        expect(page.locator("#project")).to_have_value("Черновик")
+        click("cleanup")
+        answers.check()
+        click("cleanupReview")
+        click("cleanupConfirm")
+        expect(page.locator("#overlay")).to_be_empty()
+        assert page.evaluate("chosen().marks.every(m => m === 'unknown')")
+        click("settings")
+        click("cleanup")
+        expect(answers).to_be_disabled()
+        page.locator('#cleanupOptions input[value="imported"]').check()
+        click("cleanupReview")
+        click("cleanupConfirm")
+        expect(page.locator("#overlay")).to_be_empty()
+        assert page.evaluate("runs.length === 1 && !runs[0].imported")
+        click("settings")
+        click("cleanup")
+        page.set_viewport_size({"width": 320, "height": 700})
+        page.locator("#cleanupAll").check()
+        expect(page.locator('#cleanupOptions input[value="cache"]')).to_be_checked()
+        assert page.locator("#cleanupDialog").evaluate(
+            "e => e.scrollWidth <= e.clientWidth"
+        )
+        click("cleanupReview")
+        page.fill("#cleanupWord", "нет")
+        expect(button("cleanupConfirm")).to_be_disabled()
+        page.keyboard.press("Escape")
+        expect(page.locator("#cleanupAll")).to_be_checked()
+        click("cleanupReview")
+        page.fill("#cleanupWord", "УДАЛИТЬ")
+        click("cleanupConfirm")
+        expect(page.locator(".start [data-act=import]")).to_be_visible()
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.reload()
+        expect(page.locator(".start [data-act=import]")).to_be_visible()
+        assert page.evaluate("!runs.length && !kinds.length && !state()[0]")
+        assert page.request.get(state_url).json()["title"] == before["title"]
+        assert short.exists() and not list((root / "links").iterdir())
+        print("PASS selective answers, imported models and full project reset")
+
+        # Exercise page boundaries in all three lists without adding audio to the project.
+        keys = [f"{i:064x}" for i in range(63)]
+        large = {
+            "genres": ["Dub", "House"],
+            "names": {k: f"Группа {i} - Запись {i}.wav" for i, k in enumerate(keys)},
+            "annotations": {k: {"Dub": "yes", "House": "unknown"} for k in keys},
+        }
+        tag = page.request.get(state_url).headers["etag"]
+        assert page.request.put(state_url, data=large, headers={"If-Match": tag}).ok
+        page.reload()
+        expect(page.locator(".tracks tbody tr")).to_have_count(12)
+        click("track:11")
+        click("next")
+        expect(page.locator(".player h2")).to_have_text("Запись 12")
+        expect(button("track:12")).to_have_attribute("aria-selected", "true")
+        click("prev")
+        expect(button("track:11")).to_have_attribute("aria-selected", "true")
+        page.fill("#search", "ЗАПИСЬ 62")
+        expect(button("track:62")).to_be_visible()
+        click("mark:62:no")
+        saved()
+        assert (
+            page.request.get(state_url).json()["annotations"][keys[62]]["Dub"] == "no"
+        )
+        click("genres")
+        expect(page.locator(".candidates tbody tr")).to_have_count(25)
+        click("morepage")
+        expect(button("show:25")).to_be_visible()
+        click("tab:1")
+        expect(page.locator(".drawer-body [data-act^='show:']")).to_have_count(25)
+        click("examples:1")
+        expect(page.locator(".drawer-body [data-act='show:25']")).to_be_visible()
+        click("analyze")
+        expect(page.locator("#audioPick option")).to_have_count(25)
+        page.fill("#audioSearch", "запись 62")
+        expect(page.locator("#audioPick option[value='62']")).to_have_count(1)
+        page.select_option("#audioPick", "62")
+        expect(page.locator(".player h2")).to_have_text("Запись 62")
+        expect(page.locator("#failure")).to_be_hidden()
+        print("PASS paged track lists, page-boundary navigation and indexed search")
+        click("annotate")
+        expect(button("track:62")).to_be_visible()
+        check_backups(state_url, keys[62])
 
 
 if __name__ == "__main__":

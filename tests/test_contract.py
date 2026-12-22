@@ -84,6 +84,33 @@ def test_hash_and_path(tmp_path):
         workflow.score(tmp_path, p, "cpu", "../x")
 
 
+def test_feature_cache_reuses_unchanged_audio_only(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    from backend.audio import link_file
+    from ml import native
+
+    source = tmp_path / "test.wav"
+    sf.write(source, np.zeros(16000), 16000)
+    key = link_file(tmp_path, source)["id"]
+    calls = []
+
+    def extract(*args):
+        calls.append(1)
+        return torch.zeros(1, 519), torch.ones(1, 768)
+
+    monkeypatch.setattr(native, "extract", extract)
+    assert not (tmp_path / "features").exists()
+    for _ in range(2):
+        logits, x = workflow.load_features(None, tmp_path, key, "cpu")
+        assert logits.shape == (1, 519) and x.shape == (1, 768)
+    assert len(calls) == 1
+    sf.write(source, np.zeros(17000), 16000)
+    with pytest.raises(ValueError, match="изменился"):
+        workflow.load_features(None, tmp_path, key, "cpu")
+    assert len(calls) == 1
+
+
 def test_inference_reuses_only_unchanged_model(tmp_path, monkeypatch):
     checkpoint = tmp_path / "fixture.ckpt"
     checkpoint.write_bytes(b"first")

@@ -28,10 +28,26 @@ def test_desktop_files_and_ranges(tmp_path, monkeypatch):
     assert Path(request("/")["path"]).name == "index.html"
     assert Path(request("/ui/app.js")["path"]).name == "app.js"
     result = request("/api/audio", "PUT", file=str(source))
-    key = json.loads(base64.b64decode(result["body"]))["id"]
+    linked = json.loads(base64.b64decode(result["body"]))
+    key = linked["id"]
+    assert "peaks" not in linked["info"] and str(source) not in str(linked)
+    assert not (tmp_path / "audio").exists()
     partial = request("/api/audio/" + key, range="bytes=5-11")
     assert partial["status"] == 206
     assert base64.b64decode(partial["body"]) == source.read_bytes()[5:12]
+    assert not (tmp_path / "metadata").exists()
+    assert request("/api/audio/" + key + "/info")["status"] == 200
+    assert request("/api/audio/" + key + "?pcm=1", range="bytes=0-99")["status"] == 206
+    assert not (tmp_path / "preview").exists()
+    assert source.read_bytes() == clip()
+    assert request("/api/audio", "PUT", text=str(source))["status"] == 403
+    moved = source.rename(tmp_path / "moved.wav")
+    assert request("/api/audio/" + key)["status"] == 404
+    relink = request("/api/audio", "PUT", file=str(moved))
+    assert json.loads(base64.b64decode(relink["body"]))["id"] == key
+    assert request("/api/audio/" + key)["status"] == 200
+    moved.write_bytes(clip(1) + b"x")
+    assert request("/api/audio/" + key)["status"] == 404
     with pytest.raises(ValueError):
         request("https://example.invalid/")
     with pytest.raises(ValueError):
