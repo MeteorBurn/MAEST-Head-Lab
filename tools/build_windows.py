@@ -28,6 +28,7 @@ SOURCE_FILES = (
     "lab.py",
     "README.md",
     "README.en.md",
+    "LICENSE",
     ".gitattributes",
     "AGENTS.md",
     "HANDOFF.md",

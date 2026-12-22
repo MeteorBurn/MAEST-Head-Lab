@@ -58,3 +58,7 @@ Files that libsndfile cannot open go through FFmpeg, which skips damaged parts. 
 Technical documents are in Russian: [build and checks](docs/development.md) · [technical contract](docs/contract.md) · [verification record](docs/verification.md). Project rules are in [AGENTS.md](AGENTS.md).
 
 The app opens no browser and listens on no network port.
+
+## License
+
+The project code is licensed under the [GNU AGPL 3.0](LICENSE), like the `maest-infer` library that runs MAEST. The MAEST weights are not part of this repository and are downloaded separately under their authors' terms. Licenses of FFmpeg and PyAV are in [libs/ffmpeg/licenses](libs/ffmpeg/licenses), those of the font and icons in [frontend/NOTICES.txt](frontend/NOTICES.txt).
