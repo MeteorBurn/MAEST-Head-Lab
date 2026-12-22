@@ -2,7 +2,7 @@
 
 let clearingTracks = false;
 const cleanupLabels = {
-  tracks: ['Треки', 'Вся коллекция, группы, заметки и ссылки на файлы'],
+  tracks: ['Треки', 'Вся коллекция, заметки и ссылки на файлы'],
   answers: ['Разметка', 'Сбросить ответы «Да» и «Нет» до «?»'],
   genres: ['Жанры', 'Все жанры, созданные в проекте'],
   trained: ['Обученные модели', 'Веса, отчёты и история обучения'],
@@ -15,7 +15,7 @@ function cleanupSize(bytes) {
   return bytes.toLocaleString('ru', { maximumFractionDigits: 1 }) + ' ' + ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][unit];
 }
 function cleanupBusy() {
-  return importing || picking || analyzing || transfer || startingTraining || job.status === 'running';
+  return importing || picking || analyzing || transfer || startingTraining || job.status === 'running' || library.status === 'running';
 }
 async function openCleanup() {
   if (cleanupBusy()) return notice('Дождитесь завершения текущей операции');

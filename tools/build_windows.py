@@ -10,11 +10,12 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "MAEST-Head-Lab-0.7.0"
+NAME = "MAEST-Head-Lab-0.8.0"
 LOCK = Path(__file__).with_name("windows-lock.json")
 SOURCE_DIRS = (
     "backend",
     "desktop",
+    "libs",
     "ml",
     "frontend",
     "docs",

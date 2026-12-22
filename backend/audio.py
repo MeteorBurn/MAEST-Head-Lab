@@ -1,6 +1,7 @@
 """Read selected originals in place. Older projects may still have managed audio."""
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+
+from .config import ROOT
 
 KEY = re.compile("[a-f0-9]{64}")
 MIN_SECONDS = 0.5
@@ -25,6 +28,7 @@ MIMES = {
     "MPEG": "audio/mpeg",
     "OGG": "audio/ogg",
     "AIFF": "audio/aiff",
+    "M4A": "audio/mp4",
 }
 MAX_BYTES = 512 * 1024 * 1024
 
@@ -101,17 +105,131 @@ def _write_json(path, data):
         temp.unlink(missing_ok=True)
 
 
+def _peaks(blocks, width, channels, check=lambda: None):
+    maxima = []
+    for block in blocks:
+        check()
+        values = np.abs(block).reshape(-1)
+        if not np.isfinite(values).all():
+            raise ValueError("Повреждённые отсчёты аудио.")
+        maxima.extend(
+            np.maximum.reduceat(
+                values, np.arange(0, len(values), width * channels)
+            ).tolist()
+        )
+    if not maxima:
+        raise ValueError("Аудиоданные отсутствуют.")
+    scale = 255 / max(1e-9, max(maxima))
+    return [round(x * scale) for x in maxima]
+
+
+@lru_cache(maxsize=1)
+def _ffmpeg():
+    folder = ROOT / "libs" / "ffmpeg" / "bin"
+    if os.name == "nt" and folder.is_dir():
+        # The handle must stay alive while PyAV resolves its shared libraries.
+        return os.add_dll_directory(str(folder))
+    return None
+
+
+def _recover(source):
+    """Decode what libsndfile cannot. Skip damaged packets, keep the valid frames."""
+    _ffmpeg()
+    import av
+
+    chunks, rate, channels = [], None, None
+    with av.open(
+        io.BytesIO(source) if isinstance(source, bytes) else str(source),
+        options={"fflags": "+discardcorrupt+genpts"},
+    ) as container:
+        if not container.streams.audio:
+            raise ValueError("В файле нет звуковой дорожки.")
+        if (container.duration or 0) / 1_000_000 > MAX_SECONDS:
+            raise ValueError("Файл слишком длинный. Импортируйте отдельные треки.")
+        stream = container.streams.audio[0]
+        stream.codec_context.options = {"err_detect": "ignore_err"}
+        resampler = av.AudioResampler(format="flt")
+        for packet in container.demux(stream):
+            try:
+                frames = packet.decode()
+            except av.error.InvalidDataError:
+                continue
+            for frame in frames:
+                layout = len(frame.layout.channels)
+                if (rate, channels) not in ((None, None), (frame.sample_rate, layout)):
+                    raise ValueError("Формат звука меняется внутри файла.")
+                rate, channels = frame.sample_rate, layout
+                for part in resampler.resample(frame):
+                    chunks.append(part.to_ndarray().reshape(-1, channels))
+        name, codec = container.format.name, stream.codec_context.name
+        if not chunks:
+            raise ValueError("Аудиоданные отсутствуют.")
+        for part in resampler.resample(None):
+            chunks.append(part.to_ndarray().reshape(-1, channels))
+    return np.concatenate(chunks).astype("float32", copy=False), rate, name, codec
+
+
+@lru_cache(maxsize=1)
+def _recovered(path, stamp):
+    return _recover(path)
+
+
+def read_samples(source):
+    """Return float32 [frames, channels] and the source rate of a path or file bytes."""
+    try:
+        with sf.SoundFile(
+            io.BytesIO(source) if isinstance(source, bytes) else source
+        ) as f:
+            # A FLAC written by a stream has no length, libsndfile reports a huge one.
+            if f.frames / f.samplerate > MAX_SECONDS:
+                raise ValueError("Длина записи не указана.")
+            data = f.read(dtype="float32", always_2d=True)
+            if not len(data) or len(data) != f.frames:
+                raise ValueError("Запись обрывается.")
+            return data, f.samplerate
+    except (sf.LibsndfileError, RuntimeError, ValueError) as error:
+        try:
+            return _recover(source)[:2]
+        except Exception as second:
+            raise ValueError(
+                f"Не удалось прочитать аудио. {error} / {second}"
+            ) from second
+
+
+def _recovered_properties(path, peaks):
+    samples, rate, name, codec = _recovered(str(path), tuple(_stamp(path)))
+    kind = {"mov": "M4A", "ogg": "OGG"}.get(name.split(",")[0], name.upper())
+    channels = samples.shape[1]
+    if kind not in MIMES or not (1 <= channels <= 8 and 8000 <= rate <= 384000):
+        raise ValueError("Ожидается аудиозапись WAV, FLAC, AIFF, OGG, MP3 или M4A.")
+    if len(samples) / rate > MAX_SECONDS or samples.size > 750_000_000:
+        raise ValueError("Файл слишком длинный. Импортируйте отдельные треки.")
+    res = {
+        "format": kind,
+        "subtype": codec.upper(),
+        "rate": rate,
+        "channels": channels,
+        "duration": len(samples) / rate,
+        "mime": MIMES[kind],
+    }
+    if peaks:
+        res["peaks"] = _peaks([samples], math.ceil(len(samples) / 720), channels)
+    return res
+
+
 def properties(path, *, peaks=True, check=lambda: None):
     try:
         with sf.SoundFile(path) as f:
             if f.format not in MIMES or not (
                 1 <= f.channels <= 8 and 8000 <= f.samplerate <= 384000 and f.frames > 0
             ):
-                raise ValueError("Ожидается аудиозапись WAV, FLAC, AIFF, OGG или MP3.")
-            if (
-                f.frames / f.samplerate > MAX_SECONDS
-                or f.frames * f.channels > 750_000_000
-            ):
+                raise ValueError(
+                    "Ожидается аудиозапись WAV, FLAC, AIFF, OGG, MP3 или M4A."
+                )
+            if f.frames / f.samplerate > MAX_SECONDS:
+                # Either too long or a stream without a length. FFmpeg can tell.
+                raise RuntimeError("Unknown length")
+            if f.frames * f.channels > 750_000_000:
                 raise ValueError("Файл слишком длинный. Импортируйте отдельные треки.")
             res = {
                 "format": f.format,
@@ -124,28 +242,18 @@ def properties(path, *, peaks=True, check=lambda: None):
             if not peaks:
                 return res
             width = math.ceil(f.frames / 720)
-            maxima = []
-            for block in f.blocks(
-                blocksize=width * 16, dtype="float32", always_2d=True
-            ):
-                check()
-                values = np.abs(block).reshape(-1)
-                if not np.isfinite(values).all():
-                    raise ValueError("Повреждённые отсчёты аудио.")
-                maxima.extend(
-                    np.maximum.reduceat(
-                        values, np.arange(0, len(values), width * f.channels)
-                    ).tolist()
-                )
-            if not maxima:
-                raise ValueError("Аудиоданные отсутствуют.")
-            scale = 255 / max(1e-9, max(maxima))
-            res["peaks"] = [round(x * scale) for x in maxima]
+            blocks = f.blocks(blocksize=width * 16, dtype="float32", always_2d=True)
+            res["peaks"] = _peaks(blocks, width, f.channels, check)
             return res
-    except (sf.LibsndfileError, RuntimeError) as e:
-        raise ValueError(
-            "Не удалось прочитать аудио. Проверьте формат и целостность файла."
-        ) from e
+    except (sf.LibsndfileError, RuntimeError):
+        try:
+            return _recovered_properties(path, peaks)
+        except Exception as e:
+            if type(e) is ValueError:  # PyAV errors are subclasses.
+                raise
+            raise ValueError(
+                "Не удалось прочитать аудио. Проверьте формат и целостность файла."
+            ) from e
 
 
 def cache_info(root, key, *, peaks=False, check=lambda: None):
@@ -350,7 +458,18 @@ def preview(path, info, byte_range):
             return
         frame, skip = divmod(max(start - len(header), 0), stride)
         remaining = end - max(start, len(header))
-        with sf.SoundFile(path) as inp:
+        try:
+            inp = sf.SoundFile(path)
+        except sf.LibsndfileError:
+            samples = _recovered(str(path), tuple(_stamp(path)))[0]
+            inp = sf.SoundFile(
+                io.BytesIO(samples.tobytes()),
+                format="RAW",
+                subtype="FLOAT",
+                samplerate=rate,
+                channels=info["channels"],
+            )
+        with inp:
             inp.seek(frame)
             while remaining > 0:
                 count = min(65536, math.ceil((remaining + skip) / stride))

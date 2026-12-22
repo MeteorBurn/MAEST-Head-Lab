@@ -93,6 +93,7 @@ async function syncStatus(id) {
   } else run = null;
   if (job.status === 'running') schedule();
   if (['train', 'analyze', 'export'].includes(page)) render();
+  if (page === 'hunt') await reloadList({ pick: !hunt });
 }
 function schedule() {
   clearTimeout(pollTimer);
@@ -104,7 +105,7 @@ function schedule() {
         schedule();
       } else {
         await syncStatus(job.run);
-        if (job.status === 'done') notice('Голова обучена. Отчёт доступен в разделе «Обучение».');
+        if (job.status === 'done') notice('Голова обучена. Откройте «Кандидаты».');
         if (job.status === 'error') fail(new Error(job.message));
       }
     } catch (e) {
@@ -126,6 +127,7 @@ function stopWork() {
   cancelTask(analyzing);
   cancelTask(waveTask);
   cancelTask(transfer);
+  cancelTask(libraryTask);
 }
 async function attached(data) {
   result = null;
@@ -256,11 +258,11 @@ function updatePlay() {
 }
 function syncAudio() {
   const t = chosen();
-  if (waveTask && (waveTask.track !== t || !['annotate', 'analyze'].includes(page))) {
+  if (waveTask && (waveTask.track !== t || !playerPages.includes(page))) {
     cancelTask(waveTask);
     waveTask = null;
   }
-  if (!t || !['annotate', 'analyze'].includes(page) || t.missing) {
+  if (!t || !playerPages.includes(page) || t.missing) {
     pause();
     return;
   }
@@ -419,7 +421,7 @@ function settings() {
       ${kv('Ответы «Да»', yes)}${kv('Ответы «Нет»', no)}</details>
       <details class="more"><summary>Дополнительно</summary>
       ${kv('Оптимизатор', 'AdamW · 0,001')}
-      <p>Для CUDA нужна отдельная установка PyTorch с поддержкой видеокарты.</p>
+      <p>CUDA анализирует треки на видеокарте NVIDIA. На CPU то же самое идёт во много раз дольше. Результаты анализа хранятся для каждого устройства отдельно.</p>
       <h3>Данные проекта</h3><div class="path">${esc(model.data)}</div>
       ${state()[0] ? `<p>Перед переносом на другой диск проверьте файлы, пока доступны оригиналы. Первое чтение большой коллекции может занять время. Не закрывайте настройки до завершения.</p>
       ${btn('transfer', 'Подготовить перенос', 'HardDrive', 'full sm')}<div id="transferStatus" role="status"></div>` : ''}</details>`,
@@ -505,6 +507,20 @@ function act(s) {
       tab = v;
       if (page === 'genres') reloadList().catch(fail);
       break;
+    case 'order':
+      huntOrder = v;
+      huntOffset = 0;
+      return reloadList({ pick: true }).catch(fail);
+    case 'huntPage':
+      return huntPage(v).catch(fail);
+    case 'startLibrary':
+      return startAnalysis().catch(fail);
+    case 'refreshHunt':
+      return startAnalysis(true).catch(fail);
+    case 'stopLibrary':
+      cancelTask(libraryTask);
+      $('libraryState').innerHTML = libraryState();
+      return;
     case 'sample':
       showMark = v;
       step = 0;
@@ -615,7 +631,7 @@ function act(s) {
       if (job.status === 'running' || startingTraining) return notice('Дождитесь окончания обучения');
       return popup(
         'Удалить все треки из проекта?',
-        `<p>Всего треков — <b>${state()[0]}</b>, включая скрытые фильтрами. Их разметка, группы и заметки будут удалены без возможности отмены.</p>
+        `<p>Всего треков — <b>${state()[0]}</b>, включая скрытые фильтрами. Их разметка и заметки будут удалены без возможности отмены.</p>
         <p>Аудиофайлы на диске, список жанров и сохранённые модели останутся.</p>
         <div class="spread">${btn('cancel', 'Отмена')}${btn('confirmClear', 'Удалить все', 'Trash2')}</div>`,
       );
@@ -711,7 +727,7 @@ document.addEventListener('click', (e) => {
     return chooseLocal(b.dataset.act).catch(fail);
   }
   // Mouse clicks leave Space and Enter to the player and annotation shortcuts.
-  if (e.detail && b && (b.dataset.act === 'help' || b.closest('#root.annotate, #root.analyze'))) b.blur();
+  if (e.detail && b && (b.dataset.act === 'help' || b.closest('#root.annotate, #root.analyze, #root.hunt'))) b.blur();
   if (b) return act(b.dataset.act);
   const w = e.target.closest('#wave,#plot');
   if (!w) return;
@@ -728,10 +744,7 @@ document.addEventListener('input', (e) => {
   }
   if (el.id === 'vol') setVolume(Number(el.value));
   if (el.id === 'search' || el.id === 'audioSearch') search(el.value);
-  if (el.id === 'group') {
-    chosen().group = el.value;
-    editTrack(chosen(), { group: el.value });
-  }
+  if (el.id === 'analyzeLimit') analyzeLimit = el.value;
   if (el.id === 'memo') {
     chosen().note = el.value;
     editTrack(chosen(), { note: el.value });
@@ -747,10 +760,15 @@ document.addEventListener('change', (e) => {
   if (el.id === 'audioPick') selectTrack(Number(el.value));
   if (el.id === 'quickGenre') {
     gsel = Number(el.value);
+    if (page === 'hunt') {
+      huntOffset = 0;
+      return reloadList({ pick: true }).catch(fail);
+    }
     $('rows').innerHTML = dataRows();
     $('quickGenre').focus({ preventScroll: true });
   }
   if (el.id === 'runPick') {
+    huntOffset = 0;
     if (el.value) return syncStatus(el.value).catch(fail);
     ++statusCounter;
     baseOnly = true;
@@ -761,7 +779,7 @@ document.addEventListener('change', (e) => {
     let files = Array.from(el.files);
     el.value = '';
     if (el.id === 'folderFiles') {
-      files = files.filter((file) => /\.(wav|flac|aiff?|ogg|mp3)$/i.test(file.name));
+      files = files.filter((file) => /\.(wav|flac|aiff?|ogg|mp3|m4a)$/i.test(file.name));
       if (!files.length) return notice('В папке нет поддерживаемых аудиофайлов');
     }
     addFiles(files).catch(fail);
@@ -806,6 +824,7 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (k === 'Enter' && id === 'analyzeLimit') return startAnalysis().catch(fail);
   if (/INPUT|SELECT|TEXTAREA|SUMMARY/.test(el.tagName)) return;
   if ((k === 'Enter' || k === ' ') && el.tagName === 'TR') {
     e.preventDefault();
@@ -816,7 +835,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     return changeEpoch(currentEpoch + (k === 'ArrowLeft' ? -1 : 1));
   }
-  if (!chosen() || !['annotate', 'analyze'].includes(page)) return;
+  if (!chosen() || !playerPages.includes(page)) return;
   if (k === 'ArrowLeft' || k === 'ArrowRight') {
     e.preventDefault();
     return act(k === 'ArrowLeft' ? (id === 'wave' ? 'back' : 'prev') : id === 'wave' ? 'ahead' : 'next');

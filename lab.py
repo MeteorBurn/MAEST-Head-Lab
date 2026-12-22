@@ -18,7 +18,7 @@ from backend.config import DB, MODEL, MODEL_SIZE, ROOT, SHA, URL, VERSION
 os.environ.setdefault("OMP_NUM_THREADS", str(min(4, os.cpu_count() or 1)))
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("TORIO_USE_FFMPEG", "0")
-if os.name == "nt" and (ROOT / "runtime/mlpkgs/sklearn/.libs").is_dir():
+if Path(sys.executable).parent == ROOT / "runtime" and os.name == "nt":
     _dll = os.add_dll_directory(str(ROOT / "runtime/mlpkgs/sklearn/.libs"))
 
 
@@ -79,14 +79,14 @@ def check():
     from scipy.signal import resample_poly
 
     from backend.app import app
-    from backend.audio import properties
+    from backend.audio import properties, read_samples
     from backend.workflow import model_from
     from ml.head import CustomHead
     from ml.native import extract
     from ml.pipeline import load_head, write_head
 
     assert app.title == "MAEST Head Lab" and uvicorn.Config
-    assert torchaudio.__version__.startswith("2.8.") and maest_infer.get_maest
+    assert torchaudio.transforms.Resample and maest_infer.get_maest
     print("Python", sys.version.split()[0], "SQLite", sqlite3.sqlite_version)
     for pkg in (
         "fastapi",
@@ -101,6 +101,16 @@ def check():
         "safetensors",
     ):
         print(pkg, version(pkg))
+    print("CUDA", torch.cuda.get_device_name() if torch.cuda.is_available() else "нет")
+    try:
+        from backend.audio import _ffmpeg
+
+        _ffmpeg()
+        import av
+
+        print("FFmpeg", av.ffmpeg_version_info, "PyAV", av.__version__)
+    except (ImportError, OSError):
+        print("FFmpeg не найден. M4A и повреждённые файлы не откроются.")
     DB.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DB.parent) as folder:
         test = Path(folder)
@@ -115,6 +125,7 @@ def check():
         x = resample_poly(np.zeros(44100, dtype="float32"), 160, 441)
         sf.write(test / "probe.wav", x, 16000)
         assert properties(test / "probe.wav")["duration"] == 1
+        assert len(read_samples((test / "probe.wav").read_bytes())[0]) == 16000
         with torch.no_grad():
             layer = CustomHead(2).eval()
             layer.weight.zero_()

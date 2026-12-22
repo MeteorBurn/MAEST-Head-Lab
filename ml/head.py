@@ -9,11 +9,15 @@ def track_scores(head, features):
     return head(features).sigmoid().mean(0)
 
 
-def masked_loss(scores, targets):
+def masked_loss(scores, targets, weights=None):
+    """`weights` is [2, genres], the weight of an answer "no" and "yes"."""
     mask = targets != -1
     if not mask.any():
         raise ValueError("No known labels")
-    return nn.functional.binary_cross_entropy(scores[mask], targets[mask].float())
+    known = targets[mask]
+    if weights is not None:
+        weights = weights[known, mask.nonzero().flatten()]
+    return nn.functional.binary_cross_entropy(scores[mask], known.float(), weights)
 
 
 class CustomHead(nn.Linear):

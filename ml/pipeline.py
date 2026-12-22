@@ -28,7 +28,6 @@ def read_dataset(manifest):
     obj = json.loads(manifest.read_text(encoding="utf8"))
     labels = obj["labels"]
     rows = []
-    groups = {}
     ids = set()
     if obj.get("feature_stage") != FEATURE_STAGE:
         raise ValueError("Incompatible feature stage")
@@ -40,14 +39,8 @@ def read_dataset(manifest):
                 raise ValueError("Repeated track ID in dataset")
             ids.add(r["id"])
         split = r["split"]
-        group = " ".join(r["group"].casefold().split())
-        if (
-            not group
-            or split not in ("train", "validation", "test")
-            or (group in groups and groups[group] != split)
-        ):
-            raise ValueError("Group leakage or invalid split")
-        groups[group] = split
+        if split not in ("train", "validation", "test"):
+            raise ValueError("Invalid split")
         x = np.load(manifest.parent / r["features"], allow_pickle=False)
         y = np.asarray(r["targets"])
         if (
@@ -106,9 +99,9 @@ def baseline(rows, labels):
     result = {}
     for j, name in enumerate(labels):
         train = (splits == "train") & (targets[:, j] != -1)
-        estimator = LogisticRegression(max_iter=500, random_state=42).fit(
-            x[train], targets[train, j]
-        )
+        estimator = LogisticRegression(
+            class_weight="balanced", max_iter=500, random_state=42
+        ).fit(x[train], targets[train, j])
         scores = estimator.predict_proba(x)[:, 1]
         val = splits == "validation"
         test = splits == "test"
@@ -175,16 +168,36 @@ def load_head(directory, checkpoint_sha256):
     return head.eval(), meta
 
 
+def answer_weights(rows):
+    """Give both answers of a genre equal total weight."""
+    y = torch.stack([y for _, y in rows])
+    counts = torch.stack([(y == value).sum(0) for value in (0, 1)]).float()
+    return counts.sum(0) / (2 * counts.clamp(min=1))
+
+
+def optimise(rows, classes, epochs, seed, after=lambda epoch, head: None):
+    torch.manual_seed(seed)
+    head = CustomHead(classes)
+    opt = torch.optim.AdamW(head.parameters(), lr=0.001)
+    weights = answer_weights(rows)
+    for epoch in range(epochs):
+        for i in torch.randperm(len(rows)).tolist():
+            x, y = rows[i]
+            opt.zero_grad()
+            masked_loss(track_scores(head, x), y, weights).backward()
+            opt.step()
+        after(epoch, head)
+    return head
+
+
 def fit(manifest, output, epochs=30, seed=42, progress=lambda _: None):
+    """Measure on held-out tracks, then fit the published head on every label."""
     obj, rows = read_dataset(manifest)
     if not 1 <= epochs <= 200 or not re.fullmatch(
         "[a-f0-9]{64}", obj["checkpoint_sha256"]
     ):
         raise ValueError("Invalid parameters")
     labels = obj["labels"]
-    torch.manual_seed(seed)
-    head = CustomHead(len(labels))
-    opt = torch.optim.AdamW(head.parameters(), lr=0.001)
     train = [(x, y) for s, x, y in rows if s == "train" and (y != -1).any()]
     val = [(x, y) for s, x, y in rows if s == "validation" and (y != -1).any()]
     for j in range(len(labels)):
@@ -194,24 +207,26 @@ def fit(manifest, output, epochs=30, seed=42, progress=lambda _: None):
                     "Each label needs positive and negative training and validation examples"
                 )
     history = []
-    for epoch in range(epochs):
-        progress(f"Эпоха {epoch + 1} из {epochs}")
-        for i in torch.randperm(len(train)).tolist():
-            x, y = train[i]
-            opt.zero_grad()
-            masked_loss(track_scores(head, x), y).backward()
-            opt.step()
-        with torch.no_grad():
-            history.append(
-                {
-                    s: float(
-                        torch.stack(
-                            [masked_loss(track_scores(head, x), y) for x, y in part]
-                        ).mean()
-                    )
-                    for s, part in [("train", train), ("validation", val)]
-                }
-            )
+    weights = answer_weights(train)
+
+    @torch.no_grad()
+    def record(epoch, head):
+        progress(f"Проверочная модель · эпоха {epoch + 1} из {epochs}")
+        history.append(
+            {
+                s: float(
+                    torch.stack(
+                        [
+                            masked_loss(track_scores(head, x), y, weights)
+                            for x, y in part
+                        ]
+                    ).mean()
+                )
+                for s, part in [("train", train), ("validation", val)]
+            }
+        )
+
+    head = optimise(train, len(labels), epochs, seed, record)
     p, y = predict(head, rows, "validation")
     thresholds = [threshold(p[:, j], y[:, j]) for j in range(len(labels))]
     p, y = predict(head, rows, "test")
@@ -221,6 +236,15 @@ def fit(manifest, output, epochs=30, seed=42, progress=lambda _: None):
     }
     progress("Сравниваю с логистической регрессией")
     reference = baseline(rows, labels)
+    # The report and thresholds describe the model above. Listening to candidates
+    # checks this one, which has also seen the held-out answers.
+    head = optimise(
+        [(x, y) for _, x, y in rows if (y != -1).any()],
+        len(labels),
+        epochs,
+        seed,
+        lambda epoch, _: progress(f"Итоговая голова · эпоха {epoch + 1} из {epochs}"),
+    )
     out = Path(output)
     write_head(out, head, labels, obj["checkpoint_sha256"], thresholds)
     for name, payload in [

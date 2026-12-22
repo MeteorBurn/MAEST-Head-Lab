@@ -301,7 +301,7 @@ def test_indexed_catalog_and_partial_save(api, monkeypatch):
         assert page(kind=2, anchor=0, move=1)["target"] == 0
         assert page(genre=1)["total"] == 2
         assert page(genre=0, answer="no")["rows"][0]["id"] == 1
-        assert api.get("/api/genres/1").json() == {"positive": 2, "cross": [[0, 1]]}
+        assert api.get("/api/genres/1").json() == {"cross": [[0, 1]]}
         result = patch(
             rev,
             edits={
@@ -324,7 +324,6 @@ def test_indexed_catalog_and_partial_save(api, monkeypatch):
         assert page(query="house")["total"] == 2
         assert page(genre=2, answer="unknown")["total"] == 6
         assert not api.get("/api/ready?summary=true").json()["ready"]
-        assert api.get("/api/groups").json() == {"Minimal": 1, "House": 2, "Jungle": 0}
     doc = api.get("/api/state").json()
     assert doc["notes"][a] == "new note"
     assert doc["annotations"][a] == {
@@ -649,7 +648,7 @@ def test_report_cache_and_genre_identity(api, monkeypatch):
     assert len(calls) == 2
     patch(["Renamed", "B", "C"], {"group": "elsewhere"})
     assert module.project_fingerprint() == original(api.get("/api/state").json())
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_cancel_before_model_validation_finishes(api, monkeypatch):
@@ -748,22 +747,200 @@ def test_splits_and_unknown(api):
     doc["annotations"][a]["A"] = "unknown"
     assert not readiness(doc, module.DB.parent)["ready"]
     doc["annotations"][a]["A"] = "no"
-    doc["groups"][a] = "  GroUP   1 "
-    assert not readiness(doc, module.DB.parent)["ready"]
-    doc["groups"][a] = "artist"
+    doc["groups"] = {}
+    assert readiness(doc, module.DB.parent)["ready"]
     audio.path_for(module.DB.parent, b).unlink()
     assert not readiness(doc, module.DB.parent)["ready"]
 
 
-def test_group_counts_match_split_rules(api):
-    doc = dataset(api)
-    a, b, c, d, e, f = doc["names"]
-    doc["groups"].update(
-        {a: "  Straße  A", c: "STRASSE   Ａ", e: "  ", b: "Test", d: "test"}
+def test_split_keeps_rare_genre_in_every_part():
+    keys = [f"{i:064x}" for i in range(1000)]
+    marks = {k: {"A": "yes" if i % 2 else "no"} for i, k in enumerate(keys)}
+    for i, k in enumerate(keys[:6]):
+        marks[k]["B"] = "yes" if i < 3 else "no"
+    rows = split_rows(
+        {"genres": ["A", "B"], "names": dict.fromkeys(keys, "x"), "annotations": marks}
     )
-    doc["annotations"][f]["A"] = "unknown"
-    assert api.put("/api/state", json=doc).status_code == 200
-    assert api.get("/api/groups").json() == {"A": 1, "B": 1}
+    assert len(rows) == 1000 and len({r["id"] for r in rows}) == 1000
+    for name, share in [("train", 700), ("validation", 150), ("test", 150)]:
+        part = [r["targets"] for r in rows if r["split"] == name]
+        assert abs(len(part) - share) <= 4
+        assert {t[1] for t in part} == {-1, 0, 1}
+
+
+def wait_library(api):
+    for _ in range(250):
+        state = api.get("/api/analysis").json()
+        if state["status"] != "running" and not module.busy.locked():
+            return state
+        time.sleep(0.02)
+    pytest.fail("Library analysis did not finish")
+
+
+def test_library_analysis_and_candidates(api, tmp_path, monkeypatch):
+    import torch
+
+    from backend.config import SHA
+    from ml import native
+    from ml.head import CustomHead
+    from ml.pipeline import write_head
+
+    doc = dataset(api)
+    first, second, third, fourth, broken, unread = doc["names"]
+    doc["annotations"] = {k: {"A": "unknown", "B": "unknown"} for k in doc["names"]}
+    doc["annotations"][first] = {"A": "yes", "B": "unknown"}
+    assert api.put("/api/state", json=doc).is_success
+    audio.path_for(tmp_path, broken).unlink()
+
+    level = {}
+
+    def identity(wave):
+        return hashlib.sha256(wave.numpy().tobytes()).digest()
+
+    def extract(model, wave, check):
+        x = torch.zeros(2, 768)
+        x[:, 0] = level[identity(wave)]
+        return torch.zeros(2, 519), x
+
+    for key, value in [
+        (first, 3),
+        (second, 2),
+        (third, 0.1),
+        (fourth, -2),
+        (unread, 1),
+    ]:
+        wave = module.workflow.waveform(audio.path_for(tmp_path, key))
+        level[identity(wave)] = value
+    monkeypatch.setattr(native, "extract", extract)
+    monkeypatch.setattr(module, "validate_model", lambda config: None)
+    monkeypatch.setattr(module.workflow, "cached_model", lambda *args: None)
+    ident = "a" * 32
+    head = CustomHead(2)
+    with torch.no_grad():
+        head.weight.zero_()
+        head.bias.zero_()
+        head.weight[1, 0] = 1
+    write_head(tmp_path / "runs" / ident / "head", head, ["Old", "a"], SHA, [0.5, 0.6])
+    (tmp_path / "runs" / ident / "run.json").write_text(
+        json.dumps({"id": ident, "labels": ["Old", "a"], "thresholds": [0.5, 0.6]})
+    )
+
+    def page(**params):
+        query = {"run": ident, "genre": 0, **params}
+        result = api.get("/api/candidates", params=query)
+        assert result.is_success, result.text
+        return result.json()
+
+    assert page()["total"] == 0
+    assert api.post("/api/analysis", json={"limit": 1}).status_code == 202
+    state = wait_library(api)
+    # The labelled track goes first, ahead of the random sample.
+    assert (state["status"], state["analyzed"], state["tracks"]) == ("done", 1, 6)
+    assert module.workflow.analyzed(tmp_path, "cpu") == {first}
+    assert api.post("/api/analysis", json={"run": ident}).status_code == 202
+    state = wait_library(api)
+    assert state["analyzed"] == 5 and state["failed"] == 1
+    assert state["errors"][0].startswith(doc["names"][broken])
+    data = page()
+    # The labelled track never becomes a candidate, the unreadable one has no score.
+    assert [r["key"] for r in data["rows"]] == [second, unread, third, fourth]
+    assert data["matching"] == 2 and data["checked"] == [[0, 0], [0, 0]]
+    assert page(order="doubt")["rows"][0]["key"] == third
+    assert page(genre=1)["threshold"] is None
+    assert page(offset=99, size=2)["rows"][0]["key"] == fourth
+    change = {
+        "genres": ["A", "B"],
+        "edits": {
+            second: {"marks": {0: "yes"}},
+            unread: {"marks": {0: "no"}},
+            fourth: {"marks": {0: "yes"}},
+        },
+    }
+    saved = api.patch("/api/state", json=change, headers={"If-Match": data["revision"]})
+    assert saved.is_success
+    data = page()
+    assert [r["key"] for r in data["rows"]] == [third]
+    assert data["checked"] == [[1, 0], [1, 1]]
+    # Repeating adds only new tracks and keeps the answers given to candidates.
+    assert api.post("/api/analysis", json={"run": ident, "limit": 0}).status_code == 202
+    assert wait_library(api)["status"] == "done"
+    assert page()["checked"] == [[1, 0], [1, 1]]
+    assert clean(api, "trained").is_success
+    assert api.get("/api/candidates", params={"run": ident, "genre": 0}).is_error
+
+
+def test_cancel_library_analysis_keeps_finished_tracks(api, tmp_path, monkeypatch):
+    import torch
+
+    from ml import native
+
+    doc = dataset(api)
+    assert api.put("/api/state", json=doc).is_success
+    calls = []
+
+    def extract(model, wave, check):
+        calls.append(1)
+        if len(calls) == 2:
+            assert module.cancel("library")["cancelled"]
+        check()
+        return torch.zeros(1, 519), torch.zeros(1, 768)
+
+    monkeypatch.setattr(native, "extract", extract)
+    monkeypatch.setattr(module, "validate_model", lambda config: None)
+    monkeypatch.setattr(module.workflow, "cached_model", lambda *args: None)
+    assert api.post("/api/analysis", json={}).status_code == 202
+    state = wait_library(api)
+    assert state["status"] == "cancelled" and state["failed"] == 0
+    assert state["analyzed"] == 1 and not module.analyses
+    assert not list(tmp_path.glob("features/*/*.tmp"))
+
+
+@pytest.mark.skipif(
+    not (module.ROOT / "libs/ffmpeg/bin").is_dir(), reason="FFmpeg is for Windows"
+)
+def test_ffmpeg_reads_m4a_and_damaged_flac(api, tmp_path):
+    audio._ffmpeg()
+    import av
+
+    rate = 44100
+    tone = 0.3 * np.sin(np.arange(rate * 2) * 0.05).astype("float32")
+    source = tmp_path / "track.m4a"
+    with av.open(str(source), "w", format="mp4") as out:
+        stream = out.add_stream("aac", rate=rate, layout="stereo")
+        frame = av.AudioFrame.from_ndarray(
+            np.stack([tone, tone]), format="fltp", layout="stereo"
+        )
+        frame.sample_rate = rate
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            out.mux(packet)
+    result = select_audio(api, source.read_bytes()).json()
+    assert result["info"]["format"] == "M4A"
+    assert abs(result["info"]["duration"] - 2) < 0.1
+    key = result["id"]
+    assert max(api.get(f"/api/audio/{key}/info").json()["peaks"]) == 255
+    assert api.get(f"/api/audio/{key}").headers["content-type"] == "audio/mp4"
+    pcm = api.get(f"/api/audio/{key}?pcm=1").content
+    expected = round(result["info"]["duration"] * rate) * 4 + 44
+    assert len(pcm) == expected and any(pcm[1000:2000])
+
+    damaged = tmp_path / "damaged.flac"
+    noise = np.random.default_rng(1).normal(0, 0.1, rate * 4)
+    sf.write(damaged, noise, rate)
+    data = bytearray(damaged.read_bytes())
+    middle = len(data) // 2
+    data[middle : middle + 4000] = bytes(4000)
+    samples, found = audio.read_samples(bytes(data))
+    assert found == rate and rate * 3 < len(samples) <= rate * 4
+    # Streamed FLAC: the total sample count in STREAMINFO is zero.
+    data = bytearray(damaged.read_bytes())
+    data[21] &= 0xF0
+    data[22:26] = bytes(4)
+    unknown = tmp_path / "unknown.flac"
+    unknown.write_bytes(data)
+    assert len(audio.read_samples(bytes(data))[0]) == rate * 4
+    assert audio.properties(unknown, peaks=False)["duration"] == 4
+    with pytest.raises(ValueError):
+        audio.read_samples(b"not audio")
 
 
 def test_short_audio_blocks_only_labelled_tracks(api, monkeypatch):
@@ -876,15 +1053,13 @@ def test_worker_manifest_without_training(api, tmp_path, monkeypatch):
     from test_native import FakeMAEST
 
     from backend.config import SHA
-    from ml import pipeline
+    from ml import native, pipeline
     from ml.head import CustomHead
 
     doc = dataset(api)
     monkeypatch.setattr(module.workflow, "model_from", lambda *_: FakeMAEST().eval())
     monkeypatch.setattr(
-        module.workflow,
-        "load_features",
-        lambda *_: (torch.zeros(1, 519), torch.ones(2, 768)),
+        native, "extract", lambda *_: (torch.zeros(2, 519), torch.ones(2, 768))
     )
 
     def fixture(manifest, output, epochs, progress):

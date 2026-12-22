@@ -115,7 +115,7 @@ async function backup() {
 function unpack(row) {
   const t = trackObject(row.key, row.name, row.info);
   if (!t.missing) t.pos = Math.min(t.duration, positions.get(row.key) || 0);
-  return { ...t, id: row.id, group: row.group ?? t.artist, note: row.note, marks: row.marks };
+  return { ...t, id: row.id, group: row.group ?? t.artist, note: row.note, marks: row.marks, score: row.score };
 }
 
 function fetchPage(params) {
@@ -124,9 +124,10 @@ function fetchPage(params) {
 
 function displayPage(data) {
   matches = data.total;
-  step = data.page;
+  step = data.page ?? 0;
   items = data.rows.map((row) => {
     if (selected?.key !== row.key) return unpack(row);
+    selected.score = row.score;
     if (selected.missing !== !!row.info.missing) {
       currentKey = '';
       selected = unpack(row);
@@ -147,11 +148,12 @@ async function boot() {
   epochCount = doc.epochs || 30;
   displayPage(data);
   selected = items[0] || null;
-  ({ model, runs, job } = status);
+  ({ model, runs, job, library } = status);
   loaded = true;
   setPhase('Локально');
   render(true);
   if (job.status === 'running') schedule();
+  if (library.status === 'running') syncLibrary().catch(fail);
 }
 
 async function reloadList(options = {}) {
@@ -167,7 +169,8 @@ async function reloadList(options = {}) {
 async function loadPage(seq, { anchor, move = 0, pick = false, reset = false }) {
   const selection = manualSelection;
   clearTimeout(searchTimer);
-  if (!['annotate', 'analyze', 'genres'].includes(page)) return;
+  if (![...playerPages, 'genres'].includes(page)) return;
+  if (page === 'hunt' && (!run || !kinds.length)) return render(reset);
   await flush();
   if (seq !== listRequest) return;
   const requested = revision;
@@ -183,7 +186,8 @@ async function loadPage(seq, { anchor, move = 0, pick = false, reset = false }) 
   } else {
     Object.assign(params, { kind: filter, query });
   }
-  const [data, info, extra] = await Promise.all([fetchPage(params), details, positives]);
+  const list = page === 'hunt' ? fetchHunt(size) : fetchPage(params);
+  const [data, info, extra] = await Promise.all([list, details, positives]);
   if (seq !== listRequest) return;
   if (selection !== manualSelection) pick = false;
   // A local save can finish while a slow disk is returning the previous page.
@@ -195,6 +199,10 @@ async function loadPage(seq, { anchor, move = 0, pick = false, reset = false }) 
   }
   pageSize = size;
   displayPage(data);
+  if (page === 'hunt') {
+    hunt = data;
+    huntOffset = data.offset;
+  }
   genreDetails = info;
   examples = extra?.rows.map(unpack) || [];
   exampleStep = extra?.page || 0;

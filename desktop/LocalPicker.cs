@@ -9,7 +9,7 @@ namespace HeadLab
 {
     static class LocalPicker
     {
-        static readonly string[] Audio = { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg" };
+        static readonly string[] Audio = { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a" };
 
         internal static string[] Files(IWin32Window owner, bool zip)
         {

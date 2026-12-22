@@ -169,8 +169,8 @@ def verify(page, root, checkpoint):
             "С чего начать",
             "Жанры и треки",
             "Разметка",
-            "Группы",
             "Обучение",
+            "Кандидаты",
             "Отчёт",
             "Распознавание",
             "Экспорт и копии",
@@ -247,13 +247,16 @@ def verify(page, root, checkpoint):
         expect(button("stopImport")).to_be_visible()
         page.set_viewport_size({"width": 1366, "height": 768})
         page.wait_for_timeout(180)
-        group = page.locator("#group")
-        group.focus()
-        group.evaluate("el => el.setSelectionRange(1, 3)")
+        field = page.locator("#search")
+        page.evaluate("query = 'Трек'; render()")
+        field.focus()
+        field.evaluate("el => el.setSelectionRange(1, 3)")
         page.evaluate("window.finishBatch()")
         expect(button("stopImport")).to_have_count(0)
-        expect(group).to_be_focused()
-        assert group.evaluate("el => [el.selectionStart, el.selectionEnd]") == [1, 3]
+        expect(field).to_be_focused()
+        assert field.evaluate("el => [el.selectionStart, el.selectionEnd]") == [1, 3]
+        page.fill("#search", "")
+        expect(page.locator(".tracks tbody tr")).to_have_count(6)
         expect(page.locator("#failure")).to_be_hidden()
         print("PASS independent cancellation and focus at end of import")
 
@@ -373,6 +376,72 @@ def verify(page, root, checkpoint):
         page.evaluate("seek(0)")
         print("PASS delayed filter and position after reloading track rows")
 
+    def check_candidates(keys):
+        """Fixed features and a fixed head. The page never sees a trained model."""
+        import torch
+
+        from backend import workflow
+        from ml.head import CustomHead
+        from ml.pipeline import write_head
+
+        folder = workflow.feature_dir(root, "cpu")
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, key in enumerate(keys):
+            x = np.zeros((2, 768), dtype="float32")
+            x[:, 0] = i / 10 - 3  # Track 30 is exactly at the threshold.
+            np.savez(folder / f"{key}.npz", logits=np.zeros((2, 519), "float32"), x=x)
+        run = root / "runs" / ("d" * 32)
+        head = CustomHead(1)
+        with torch.no_grad():
+            head.weight.zero_()
+            head.bias.zero_()
+            head.weight[0, 0] = 1
+        write_head(run / "head", head, ["House"], SHA, [0.5])
+        (run / "run.json").write_text(
+            json.dumps(
+                {
+                    "id": run.name,
+                    "labels": ["House"],
+                    "thresholds": [0.5],
+                    "imported": True,
+                }
+            )
+        )
+        rows = page.locator(".hunt-table tbody tr")
+        click("hunt")
+        expect(page.locator("#libraryState")).to_contain_text("63 из 63")
+        expect(page.locator("#rows")).to_contain_text("В этой голове нет")
+        page.locator("#quickGenre").select_option("1")
+        expect(page.locator("#rows")).to_contain_text("Кандидатов пока нет")
+        if not checkpoint:
+            expect(button("refreshHunt")).to_be_disabled()
+            print("PASS candidate page without the checkpoint")
+            return
+        click("refreshHunt")
+        expect(rows).to_have_count(25)
+        expect(rows.first).to_contain_text("Запись 62")
+        expect(page.locator(".player h2")).to_have_text("Запись 62")
+        assert rows.first.locator(".sure").inner_text() == "96,1%"
+        for answer in ("yes", "yes", "no"):
+            row = rows.filter(has=page.locator(".mark-unknown")).first
+            row.locator(f"[data-act$=':{answer}']").click()
+            saved()
+        # Answered rows stay on this page, the next one starts right after them.
+        expect(rows).to_have_count(25)
+        click("huntPage:1")
+        expect(rows.first).to_contain_text("Запись 37")
+        expect(page.locator("#confirmed")).to_have_text("2 · 67%")
+        click("huntPage:-1")
+        expect(rows.first).to_contain_text("Запись 59")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator(".player h2")).to_have_text("Запись 58")
+        click("order:1")
+        expect(rows.first).to_contain_text("Запись 30")
+        layout("hunt")
+        if os.getenv("HEADLAB_SCREENSHOT"):
+            page.screenshot(path=os.environ["HEADLAB_SCREENSHOT"])
+        print("PASS candidates, both orders, answers across pages and confirmed share")
+
     def check_backups(state_url, key):
         def export():
             with page.expect_download() as result:
@@ -400,7 +469,7 @@ def verify(page, root, checkpoint):
         click("retry")
         saved()
         click("genres")
-        expect(page.locator("#yesGroups")).not_to_have_text("…")
+        expect(page.locator(".candidates tbody tr").first).to_be_visible()
         remote = page.request.get(state_url)
         doc = remote.json()
         doc["genres"].append("Trance")
@@ -430,7 +499,7 @@ def verify(page, root, checkpoint):
             "els=>els.filter(e=>e.clientWidth>0 && e.scrollWidth>e.clientWidth+2).map(e=>[e.className,e.clientWidth,e.scrollWidth])"
         )
         assert not over, (label, page.viewport_size, over)
-        if label in ("annotate", "analyze"):
+        if label in ("annotate", "hunt", "analyze"):
             player = page.locator("footer.player")
             expect(player).to_be_in_viewport(ratio=1)
             bounds = player.bounding_box()
@@ -563,17 +632,9 @@ def verify(page, root, checkpoint):
             saved()
             click("continue")
             expect(page.locator(".player h2")).to_contain_text(f"Трек {(i + 1) % 6}")
-        page.fill("#group", "  ГРУППА  2  ")
-        saved()
+        expect(page.locator("#group")).to_have_count(0)
         click("genres")
         click("group:0")
-        expect(page.locator("#yesGroups")).to_have_text("2")
-        click("annotate")
-        page.fill("#group", "Группа 0")
-        saved()
-        click("genres")
-        click("group:0")
-        expect(page.locator("#yesGroups")).to_have_text("3")
         page.fill("#rename", "RoMinimal")
         rename = page.locator("#rename")
         rename.evaluate("el => el.setSelectionRange(2, 5)")
@@ -592,13 +653,16 @@ def verify(page, root, checkpoint):
         click("rename")
         saved()
         click("train")
-        expect(page.locator(".checkline").nth(2)).to_contain_text("Готово")
+        expect(page.locator(".checkline").nth(2)).to_contain_text("Хватает")
         if checkpoint:
             click("prepare")
             expect(button("confirmtrain")).to_be_visible()
             click("cancel")
         else:
             expect(button("prepare")).to_be_disabled()
+        click("hunt")
+        expect(page.locator("#libraryState")).to_contain_text("0 из 6")
+        expect(page.locator("#rows")).to_contain_text("Сначала обучите голову")
         click("export")
         expect(page.locator(".start")).to_contain_text("ещё не обучена")
         click("annotate")
@@ -635,7 +699,10 @@ def verify(page, root, checkpoint):
         click("score:1")
         click("focus:1")
         expect(page.locator(".drawer-body")).to_contain_text("Dub Techno")
-        click("export")
+        # The status reply redraws the page. Act on the final controls only.
+        with page.expect_response("**/api/runs/*"):
+            click("export")
+        page.wait_for_timeout(150)
         archive = page.locator('a[href$="head.zip"]')
         weights = page.locator('a[href$="custom-head.safetensors"]')
         expect(archive).to_be_visible()
@@ -710,7 +777,7 @@ def verify(page, root, checkpoint):
             )
         expect(button("downloadScores")).to_have_count(0)
         expect(picker).to_have_value(selected)
-        print("PASS group counts and base-only selection with attached heads")
+        print("PASS base-only selection with attached heads")
         click("export")
         expect(picker.locator("option")).to_have_count(2)
         page.locator("#runPick").select_option("b" * 32)
@@ -725,7 +792,14 @@ def verify(page, root, checkpoint):
         ]:
             page.set_viewport_size({"width": width, "height": height})
             page.wait_for_timeout(180)
-            for section in ["annotate", "genres", "train", "analyze", "export"]:
+            for section in [
+                "annotate",
+                "genres",
+                "train",
+                "hunt",
+                "analyze",
+                "export",
+            ]:
                 if width <= 1180:
                     click("rail")
                 click(section)
@@ -733,7 +807,7 @@ def verify(page, root, checkpoint):
                 layout(section)
             if width == 320:
                 check_help()
-            print(f"PASS five screens {width}x{height}")
+            print(f"PASS six screens {width}x{height}")
         page.set_viewport_size({"width": 1366, "height": 768})
         short = root / "Short - Pulse.wav"
         sf.write(short, np.zeros(4000, dtype="float32"), 16000)
@@ -882,8 +956,11 @@ def verify(page, root, checkpoint):
         expect(page.locator(".player h2")).to_have_text("Запись 62")
         expect(page.locator("#failure")).to_be_hidden()
         print("PASS paged track lists, page-boundary navigation and indexed search")
+        check_candidates(keys)
         click("annotate")
+        page.fill("#search", "запись 62")
         expect(button("track:62")).to_be_visible()
+        page.locator("#quickGenre").select_option("0")
         check_backups(state_url, keys[62])
 
 

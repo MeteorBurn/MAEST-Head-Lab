@@ -51,7 +51,7 @@ def extract(model, waveform, check=lambda: None):
         else:
             spec = spec.reshape(1, 1, b, frames)
         chunks = []
-        for part in spec.split(2):
+        for part in spec.split(16 if spec.device.type == "cuda" else 2):
             check()
             chunks.append(model(part))
         logits, raw = (torch.cat(values, dim=0) for values in zip(*chunks))

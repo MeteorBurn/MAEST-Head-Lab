@@ -2,6 +2,7 @@
 
 import json
 import re
+from random import Random
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .audio import KEY, MAX_SECONDS, _write_json
@@ -128,6 +129,7 @@ def replace(db, root, doc):
         }
     for table in ("votes", "track_search", "tracks"):
         db.execute("DELETE FROM " + table)
+    db.execute("DROP TABLE IF EXISTS scores")  # Track ids are assigned again.
     maps = {"names", "annotations", "groups", "notes"}
     header = {k: {} if k in maps else v for k, v in doc.items()}
     genres = doc["genres"]
@@ -217,18 +219,16 @@ def read_doc(db):
 def labelled_state(db):
     """Read only the inputs needed to check split coverage before a training request."""
     genres = project(db)[1]["genres"]
-    names, groups, annotations = {}, {}, {}
-    for key, name, group, genre, answer in db.execute(
-        """SELECT t.key,t.name,t.grp,v.genre,v.answer
+    names, annotations = {}, {}
+    for key, name, genre, answer in db.execute(
+        """SELECT t.key,t.name,v.genre,v.answer
            FROM votes v JOIN tracks t ON t.id=v.track WHERE v.answer!='unknown'"""
     ):
         names[key] = name
-        groups[key] = group or ""
         annotations.setdefault(key, {})[genres[genre]] = answer
     return {
         "genres": genres,
         "names": names,
-        "groups": groups,
         "annotations": annotations,
     }
 
@@ -294,7 +294,6 @@ def change(db, header, stats, additions, edits):
         track, group, note, answered = row
         before = answered
         update_search = edit.group is not None and edit.group != group
-        changed |= update_search
         for genre, answer in edit.marks.items():
             if not 0 <= genre < len(genres):
                 raise ValueError("Неизвестный жанр.")
@@ -339,6 +338,129 @@ def change(db, header, stats, additions, edits):
         stats["dataset_revision"] = uuid4().hex
     revision = save(db, header, stats, True)
     return revision, {"added": added, "first": initial if added else None, **stats}
+
+
+def describe_rows(db, rows, n):
+    tracks = {
+        i: {
+            "id": i,
+            "key": k,
+            "name": name,
+            "group": group,
+            "note": note or "",
+            "marks": ["unknown"] * n,
+        }
+        for i, k, name, group, note in rows
+    }
+    if tracks:
+        slots = ",".join("?" for _ in tracks)
+        for i, j, value in db.execute(
+            "SELECT track,genre,answer FROM votes WHERE track IN (" + slots + ")",
+            tuple(tracks),
+        ):
+            tracks[i]["marks"][j] = value
+    return list(tracks.values())
+
+
+def analysis_queue(db, ready, limit):
+    """Labelled tracks first, then a repeatable random sample in catalogue order."""
+    rows = [
+        row
+        for row in db.execute("SELECT key,answered>0 FROM tracks ORDER BY id")
+        if row[0] not in ready
+    ]
+    if limit is not None and limit < len(rows):
+        labelled = [row for row in rows if row[1]][:limit]
+        rest = [row for row in rows if not row[1]]
+        chosen = set(Random(42).sample(rest, limit - len(labelled)))
+        rows = labelled + [row for row in rest if row in chosen]
+    return [key for key, _ in sorted(rows, key=lambda row: not row[1])]
+
+
+def genre_slots(labels, genres):
+    """Project position of every head label, None when the project has no such genre."""
+    # shortcut: matched by name, retrain after renaming a genre to get candidates again.
+    known = {canonical(g): i for i, g in enumerate(genres)}
+    return [known.get(canonical(label)) for label in labels]
+
+
+def unscored(db, run, labels, ready):
+    """Analysed tracks this head has not scored yet, with the genres still unanswered."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS scores(run TEXT, track INTEGER, genre INTEGER,"
+        " score REAL NOT NULL, PRIMARY KEY(run, track, genre)) WITHOUT ROWID"
+    )
+    slots = genre_slots(labels, project(db)[1]["genres"])
+    answered = set(
+        db.execute("SELECT track,genre FROM votes WHERE answer!='unknown'").fetchall()
+    )
+    tasks = {}
+    for i, key in db.execute(
+        "SELECT id,key FROM tracks t WHERE NOT EXISTS"
+        "(SELECT 1 FROM scores WHERE run=? AND track=t.id) ORDER BY id",
+        (run,),
+    ):
+        genres = [
+            j for j, g in enumerate(slots) if g is not None and (i, g) not in answered
+        ]
+        if genres and key in ready:
+            tasks[key] = (i, genres)
+    return tasks
+
+
+def candidate_page(db, run, labels, thresholds, genre, order, offset, size):
+    revision, header, stats, _ = project(db)
+    genres = header["genres"]
+    if not 0 <= genre < len(genres):
+        raise ValueError("Неизвестный жанр.")
+    result = {
+        "revision": revision,
+        "stats": stats,
+        "rows": [],
+        "total": 0,
+        "offset": 0,
+        "threshold": None,
+        "matching": 0,
+        "checked": [[0, 0], [0, 0]],
+    }
+    slots = genre_slots(labels, genres)
+    if genre not in slots:
+        return result
+    slot = slots.index(genre)
+    limit = result["threshold"] = thresholds[slot]
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='scores'").fetchone():
+        return result
+    # Only tracks without an answer were scored, so an answer here was given later.
+    source = """ FROM scores s JOIN tracks t ON t.id=s.track
+        LEFT JOIN votes v ON v.track=t.id AND v.genre=? AND v.answer!='unknown'
+        WHERE s.run=? AND s.genre=?"""
+    params = (genre, run, slot)
+    for answer, above, count in db.execute(
+        "SELECT v.answer,s.score>=?,count(*)" + source + " GROUP BY 1,2",
+        (limit, *params),
+    ):
+        if answer:
+            result["checked"][above][answer == "no"] = count
+        else:
+            result["total"] += count
+            if above:
+                result["matching"] = count
+    offset = result["offset"] = min(offset, max(0, result["total"] - 1))
+    sort, extra = (
+        ("s.score DESC", ()) if order == "best" else ("abs(s.score-?)", (limit,))
+    )
+    rows = db.execute(
+        "SELECT t.id,t.key,t.name,t.grp,t.note,s.score"
+        + source
+        + " AND v.answer IS NULL ORDER BY "
+        + sort
+        + ",t.id LIMIT ? OFFSET ?",
+        (*params, *extra, size, offset),
+    ).fetchall()
+    result["rows"] = describe_rows(db, [row[:5] for row in rows], len(genres))
+    for track, row in zip(result["rows"], rows, strict=True):
+        track["score"] = row[5]
+    return result
 
 
 def track_page(db, *, size, page, kind, query, genre, answer, anchor, move):
@@ -420,29 +542,11 @@ def track_page(db, *, size, page, kind, query, genre, answer, anchor, move):
             "SELECT id,key,name,grp,note FROM tracks t WHERE id>=?" + tail,
             (page * size, size),
         )
-    tracks = {
-        i: {
-            "id": i,
-            "key": k,
-            "name": name,
-            "group": group,
-            "note": note or "",
-            "marks": ["unknown"] * n,
-        }
-        for i, k, name, group, note in rows
-    }
-    if tracks:
-        slots = ",".join("?" for _ in tracks)
-        for i, j, value in db.execute(
-            "SELECT track,genre,answer FROM votes WHERE track IN (" + slots + ")",
-            tuple(tracks),
-        ):
-            tracks[i]["marks"][j] = value
     return {
         "revision": revision,
         "project": header,
         "stats": stats,
-        "rows": list(tracks.values()),
+        "rows": describe_rows(db, rows, n),
         "total": count,
         "page": page,
         "target": None if target is None else target % size,
@@ -450,16 +554,10 @@ def track_page(db, *, size, page, kind, query, genre, answer, anchor, move):
 
 
 def genre_details(db, genre):
-    db.create_function("canonical", 1, canonical)
-    count = db.execute(
-        """SELECT count(DISTINCT canonical(t.grp)) FROM votes v JOIN tracks t ON v.track=t.id
-        WHERE v.genre=? AND v.answer='yes' AND t.grp IS NOT NULL AND canonical(t.grp)!=''""",
-        (genre,),
-    ).fetchone()[0]
     cross = db.execute(
         """SELECT b.genre,count(*) FROM votes a JOIN votes b ON a.track=b.track
         WHERE a.genre=? AND a.answer='yes' AND b.answer='yes' AND b.genre!=a.genre
         GROUP BY b.genre ORDER BY count(*) DESC,b.genre LIMIT 4""",
         (genre,),
     ).fetchall()
-    return {"positive": count, "cross": cross}
+    return {"cross": cross}

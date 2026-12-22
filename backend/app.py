@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 import tempfile
+import time
 import zipfile
 from contextlib import closing, contextmanager
 from datetime import UTC
@@ -25,7 +26,7 @@ from . import audio, cleanup, workflow
 from . import catalog as library
 from .audio import KEY
 from .config import DB, MODEL, MODEL_SIZE, ROOT, SHA, VERSION
-from .dataset import canonical, fingerprint, positive_groups, readiness
+from .dataset import canonical, fingerprint, readiness
 
 app = FastAPI(
     title="MAEST Head Lab",
@@ -40,6 +41,7 @@ app.add_middleware(
 busy = Lock()
 status_lock = Lock()
 job = {"status": "idle"}
+library_job = {"status": "idle"}
 analyses = {}
 fingerprint_lock = Lock()
 cached_fingerprint = None
@@ -399,6 +401,16 @@ def prepare_transfer(offset: int = Query(0, ge=0, le=2**53 - 1)):
         return {"processed": len(rows), "missing": missing}
 
 
+def add_info(rows):
+    for track in rows:
+        try:
+            track["info"] = {
+                k: v for k, v in metadata(track["key"]).items() if k != "peaks"
+            }
+        except HTTPException:
+            track["info"] = {"missing": True}
+
+
 @app.get("/api/tracks")
 def tracks(
     size: int = Query(25, ge=1, le=200),
@@ -426,13 +438,28 @@ def tracks(
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-    for track in result["rows"]:
+    add_info(result["rows"])
+    return result
+
+
+@app.get("/api/candidates")
+def candidates(
+    run: str,
+    genre: int,
+    order: Literal["best", "doubt"] = "best",
+    offset: int = Query(0, ge=0, le=2**53 - 1),
+    size: int = Query(25, ge=1, le=200),
+):
+    info = describe(resolve_run(run))
+    with closing(connect()) as db:
+        db.execute("BEGIN")
         try:
-            track["info"] = {
-                k: v for k, v in metadata(track["key"]).items() if k != "peaks"
-            }
-        except HTTPException:
-            track["info"] = {"missing": True}
+            result = library.candidate_page(
+                db, run, info["labels"], info["thresholds"], genre, order, offset, size
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    add_info(result["rows"])
     return result
 
 
@@ -610,7 +637,12 @@ def model_info():
 
 @app.get("/api/status")
 def status():
-    return {"model": model_info(), "runs": list_runs(), "job": get_job()}
+    return {
+        "model": model_info(),
+        "runs": list_runs(),
+        "job": get_job(),
+        "library": get_library_job(),
+    }
 
 
 @app.get("/api/ready")
@@ -622,13 +654,6 @@ def ready(summary: bool = False):
         return readiness(marked, DB.parent)
     state = get_state()
     return dict(readiness(state, DB.parent), source=fingerprint(state))
-
-
-@app.get("/api/groups")
-def group_counts():
-    with closing(connect()) as db:
-        db.execute("BEGIN")
-        return positive_groups(library.labelled_state(db))
 
 
 def project_fingerprint():
@@ -687,6 +712,55 @@ def get_job():
         return job.copy()
 
 
+def set_library_job(**fields):
+    with status_lock:
+        library_job.clear()
+        library_job.update(fields)
+
+
+def get_library_job():
+    with status_lock:
+        return library_job.copy()
+
+
+@app.get("/api/analysis")
+def analysis_state(device: Literal["cpu", "cuda"] = "cpu"):
+    state = get_library_job()
+    if state["status"] == "running":
+        return state
+    ready = workflow.analyzed(DB.parent, device)
+    with closing(connect()) as db:
+        rows = db.execute("SELECT key FROM tracks").fetchall()
+    return dict(state, tracks=len(rows), analyzed=sum(key in ready for (key,) in rows))
+
+
+def rank(ident, device, check, progress):
+    """Score analysed tracks without an answer. Repeats only add new tracks."""
+    path = resolve_run(ident)
+    labels = describe(path)["labels"]
+    ready = workflow.analyzed(DB.parent, device)
+    with closing(connect()) as db:
+        with db:
+            tasks = library.unscored(db, ident, labels, ready)
+        batch = []
+
+        def save():
+            with db:
+                db.executemany("INSERT OR IGNORE INTO scores VALUES(?,?,?,?)", batch)
+            batch.clear()
+
+        scored = workflow.head_scores(DB.parent, path / "head", tasks, device)
+        for count, (key, scores) in enumerate(scored, 1):
+            check()
+            track, genres = tasks[key]
+            batch.extend((ident, track, j, scores[j]) for j in genres)
+            if count % 500 == 0:
+                save()
+                progress(f"Ищу кандидатов · {count} из {len(tasks)}")
+        save()
+    return len(tasks)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     device: Literal["cpu", "cuda"] = "cpu"
@@ -696,6 +770,11 @@ class Config(BaseModel):
 
 class Train(Config):
     epochs: int = Field(30, ge=1, le=200)
+
+
+class Analysis(Config):
+    limit: int | None = Field(None, ge=0)
+    run: str = Field(default="", pattern="^([0-9a-f]{32})?$")
 
 
 class Inference(Config):
@@ -739,6 +818,11 @@ def train(config: Train, request: Request):
             ident, _ = workflow.run(
                 state, root, MODEL, SHA, config.epochs, progress, config.device
             )
+            try:
+                rank(ident, config.device, lambda: None, progress)
+            except Exception:
+                # The head is published already. Candidates can be refreshed separately.
+                logging.getLogger(__name__).exception("Candidate scoring failed")
             set_job(status="done", run=ident)
         except Exception as e:
             logging.getLogger(__name__).exception("Head job failed")
@@ -754,6 +838,92 @@ def train(config: Train, request: Request):
         set_job(status="error", message="Поток не запущен.")
         raise
     return get_job()
+
+
+@app.post("/api/analysis", status_code=202)
+def analyze_library(config: Analysis):
+    """Analyse tracks in the background, then refresh the candidates of `run`."""
+    validate_model(config)
+    if config.run:
+        resolve_run(config.run)
+    if not busy.acquire(False):
+        raise HTTPException(409, "Модель уже занята.")
+    scope = analysis("library")
+    try:
+        check = scope.__enter__()
+        ready = workflow.analyzed(DB.parent, config.device)
+        with closing(connect()) as db:
+            keys = library.analysis_queue(db, ready, config.limit)
+            names = dict(db.execute("SELECT key,name FROM tracks"))
+    except BaseException:
+        scope.__exit__(None, None, None)
+        busy.release()
+        raise
+    base = len(ready & names.keys())
+    state = {
+        "status": "running",
+        "message": "Загружаю MAEST" if keys else "Ищу кандидатов",
+        "done": 0,
+        "total": len(keys),
+        "tracks": len(names),
+        "analyzed": base,
+        "failed": 0,
+        "errors": [],
+    }
+    set_library_job(**state)
+
+    def worker():
+        started = time.monotonic()
+
+        def done(key, error):
+            state["done"] += 1
+            if error:
+                state["failed"] += 1
+                if len(state["errors"]) < 50:
+                    state["errors"].append(f"{names[key]} · {error}")
+            else:
+                state["analyzed"] += 1
+            pace = (time.monotonic() - started) / state["done"]
+            left = round(pace * (state["total"] - state["done"]) / 60)
+            text = f"{pace:.1f}".replace(".", ",") + " с на трек"
+            if left:
+                hours = f"{left // 60} ч " if left >= 60 else ""
+                text += f" · осталось около {hours}{left % 60} мин"
+            set_library_job(**dict(state, errors=list(state["errors"]), message=text))
+
+        try:
+            if keys:
+                model = workflow.cached_model(MODEL, config.device)
+                check()
+                started = time.monotonic()
+                workflow.analyze(model, DB.parent, keys, config.device, done, check)
+            if config.run:
+                rank(
+                    config.run,
+                    config.device,
+                    check,
+                    lambda text: set_library_job(**dict(state, message=text)),
+                )
+            state["status"] = "done"
+        except HTTPException:
+            state["status"] = "cancelled"
+        except Exception as error:
+            logging.getLogger(__name__).exception("Library analysis failed")
+            state.update(status="error", message=str(error))
+        finally:
+            scope.__exit__(None, None, None)
+            set_library_job(**state)
+            busy.release()
+
+    try:
+        # A daemon lets the window close at once. Every finished track is on disk.
+        Thread(target=worker, daemon=True).start()
+    except RuntimeError:
+        scope.__exit__(None, None, None)
+        set_library_job(status="idle")
+        busy.release()
+        raise
+    return get_library_job()
 
 
 @app.post("/api/infer")

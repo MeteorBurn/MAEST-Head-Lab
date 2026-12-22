@@ -10,7 +10,7 @@ from . import catalog
 # Also validate persisted work on recovery. Never follow a link into a user folder.
 ARTIFACT = re.compile(
     r"(?:links|metadata)/[0-9a-f]{64}\.json"
-    r"|features/post-ln-v1-[0-9a-f]{16}-(?:cpu|cuda)/[0-9a-f]{64}\.(?:npz|tmp)"
+    r"|features/post-ln-v[12]-[0-9a-f]{16}-(?:cpu|cuda)/[0-9a-f]{64}\.(?:npz|tmp)"
     r"|runs/[0-9a-f]{32}/(?:pending|run\.(?:json|tmp)|dataset\.json|[0-9]+\.npy"
     r"|head/(?:custom-head\.(?:json|safetensors)|(?:evaluation|baseline|history)\.json|run\.tmp))"
 )
@@ -56,7 +56,7 @@ def inventory(db, root, *, include_links=False):
 
     collect(root / "metadata", "cache")
     for folder in entries(root / "features"):
-        if re.fullmatch(r"post-ln-v1-[0-9a-f]{16}-(cpu|cuda)", folder.name):
+        if re.fullmatch(r"post-ln-v[12]-[0-9a-f]{16}-(cpu|cuda)", folder.name):
             collect(folder, "cache")
     for folder in entries(root / "runs"):
         if not re.fullmatch(r"[0-9a-f]{32}", folder.name):
@@ -134,6 +134,9 @@ def reset(db, categories, files, full):
         stats["dataset_revision"] = uuid4().hex
     if full:
         db.execute("DROP TABLE IF EXISTS legacy_state")
+    # Scores are rebuilt from cached features. Track and run ids must never outlive them.
+    if full or categories & {"tracks", "trained", "imported"}:
+        db.execute("DROP TABLE IF EXISTS scores")
     db.execute(
         "CREATE TABLE IF NOT EXISTS cleanup_queue("
         "name TEXT PRIMARY KEY, stamp TEXT NOT NULL, retry INTEGER NOT NULL)"

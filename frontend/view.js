@@ -41,6 +41,7 @@ const names = {
   annotate: 'Разметка',
   genres: 'Жанры',
   train: 'Обучение',
+  hunt: 'Кандидаты',
   analyze: 'Распознавание',
   export: 'Экспорт головы',
 };
@@ -86,6 +87,7 @@ function sidebar() {
  ${navrow('review', 'На проверку', 'ScanSearch', review, page === 'annotate' && filter === 2)}
  </div><div class="group"><div class="group-title">Модель</div>
  ${navrow('train', 'Обучение', 'ChartSpline', '', page === 'train')}
+ ${navrow('hunt', 'Кандидаты', 'Sparkles', '', page === 'hunt')}
  ${navrow('analyze', 'Распознавание', 'AudioLines', '', page === 'analyze')}
  ${navrow('export', 'Экспорт головы', 'Package', '', page === 'export')}
  </div></nav>
@@ -104,7 +106,8 @@ function topbar() {
       ? progressLine() + sq('clearTracks', 'Trash2', 'Удалить все треки из проекта')
       : '',
     genres: kinds.length ? btn('addgenre', 'Добавить жанр', 'Plus') : '',
-    train: run ? btn('export', 'Экспорт головы', 'Download') : '',
+    train: run ? btn('hunt', 'Кандидаты', 'Sparkles') : '',
+    hunt: btn('annotate', 'К разметке', 'ListMusic'),
     analyze: btn('annotate', 'К разметке', 'ListMusic'),
     export: btn('attach', 'Подключить ZIP', 'Upload'),
   }[page];
@@ -240,17 +243,13 @@ function labelPanel() {
   if (!chosen() || !kinds.length) return intro();
   const t = chosen(),
     n = t.marks.filter((m) => m !== 'unknown').length;
-  const group = `<div class="sheet groupcard ${tab === 1 ? 'groupmore' : ''}"><h3>Группа трека</h3>
- <label class="inputbox groupin">${ico('Layers', 16)}<input id="group" placeholder="Артист или релиз" aria-label="Группа по артисту или релизу" value="${esc(t.group)}">${ico('PencilLine', 15)}</label>
- ${tab === 1 ? '<p class="inside-hint">Версии одного трека объедините в группу, чтобы они попали в одну выборку.</p>' : ''}</div>`;
   let content =
     tab === 0
       ? `<div class="sheet choices"><div class="spread headrow"><span class="heading">Ответы</span><span class="sub s13">${n} из ${kinds.length}</span></div>
  <div class="block-meter">${kinds.map((g, i) => `<i class="${t.marks[i] !== 'unknown' ? 'filled' : ''}"></i>`).join('')}</div>
- ${kinds.map((g, i) => `<div class="choose"><div class="row title">${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}<span title="${esc(g)}">${esc(g)}</span></div>${markButtons(t, i)}</div>`).join('')}</div>
- ${group}`
+ ${kinds.map((g, i) => `<div class="choose"><div class="row title">${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}<span title="${esc(g)}">${esc(g)}</span></div>${markButtons(t, i)}</div>`).join('')}</div>`
       : tab === 1
-        ? `<div class="sheet"><h3>Об аудиофайле</h3>${kv('Трек', esc(t.title))}${kv('Артист', esc(t.artist))}${kv('Формат', t.ext)}${kv('Частота', esc(t.sr || '—'))}${kv('Разрядность', esc(t.depth || '—'))}${kv('Длительность', mm(t.duration))}</div>${group}`
+        ? `<div class="sheet"><h3>Об аудиофайле</h3>${kv('Трек', esc(t.title))}${kv('Артист', esc(t.artist))}${kv('Формат', t.ext)}${kv('Частота', esc(t.sr || '—'))}${kv('Разрядность', esc(t.depth || '—'))}${kv('Длительность', mm(t.duration))}</div>`
         : `<div class="sheet"><h3>Заметки к треку</h3><textarea class="noteText" id="memo" placeholder="Что стоит переслушать?">${esc(t.note)}</textarea><p class="sub">Заметки сохраняются в локальном проекте.</p></div>`;
   return inspector(
     'Разметка трека',
@@ -311,9 +310,7 @@ function genrePanel() {
           `<div class="spread s13 sub"><span>Проверено</span><span class="white">${yes + no} из ${state()[0]}</span></div><div style="margin:10px 0 18px">${meter((yes + no) / (state()[0] || 1))}</div>` +
             kv('Подходит', `<b class="cyan">${yes}</b>`) +
             kv('Не подходит', no) +
-            kv('Без ответа', unknown) +
-            '<hr class="rule">' +
-            kv('Групп с ответом «Да»', `<span id="yesGroups">${genreDetails?.positive ?? '…'}</span>`),
+            kv('Без ответа', unknown),
         ) +
         (cross.length ? box('Встречается вместе с', cross.slice(0, 4).map((d) => kv(esc(d.g), d.n)).join('')) : '')
       : box(
@@ -365,9 +362,9 @@ function render(reset = false) {
   const active = document.activeElement;
   const key = active?.getAttribute('data-act');
   const rename = !reset && $('rename');
-  const editor = !reset && root.contains(active) && ['search', 'audioSearch', 'memo', 'group'].includes(active.id);
+  const editor = !reset && root.contains(active) && ['search', 'audioSearch', 'memo', 'analyzeLimit'].includes(active.id);
   const expanded = !reset && root.querySelector('.space details[open]');
-  const showPlayer = chosen() && (page === 'annotate' || page === 'analyze');
+  const showPlayer = chosen() && playerPages.includes(page);
   root.className = [
     page,
     showPlayer ? 'has-player' : '',
@@ -375,13 +372,14 @@ function render(reset = false) {
     !right ? 'hidden-ins' : '',
     mobileMenu && narrow ? 'menu-open' : '',
   ].join(' ');
-  const area = { annotate: annotation, genres: genres, train: training, analyze: analyze, export: exported }[
+  const area = { annotate: annotation, genres: genres, train: training, hunt: hunting, analyze: analyze, export: exported }[
     page
   ]();
   const detail = {
     annotate: labelPanel,
     genres: genrePanel,
     train: learnPanel,
+    hunt: huntPanel,
     analyze: comparePanel,
     export: exportPanel,
   }[page]();
@@ -443,7 +441,8 @@ function go(id, track = selected) {
     index = track.id;
   }
   if (page === 'train') readiness = null;
-  genreDetails = null;
+  genreDetails = hunt = null;
+  huntOffset = 0;
   items = examples = [];
   matches = 0;
   render(true);
@@ -451,6 +450,7 @@ function go(id, track = selected) {
   if (page === 'annotate' || page === 'analyze')
     reloadList({ anchor: filter ? null : index, pick: !!filter }).catch(fail);
   if (['train', 'analyze', 'export'].includes(page)) syncStatus().catch(fail);
+  if (page === 'hunt') syncStatus().then(syncLibrary).catch(fail);
 }
 function selectTrack(id, keepPosition = false) {
   const t = items.find((track) => track.id === id);
@@ -466,6 +466,11 @@ function selectTrack(id, keepPosition = false) {
 }
 function advance(dir) {
   const at = items.indexOf(chosen());
+  if (page === 'hunt') {
+    if (items[at + dir]) return selectTrack(items[at + dir].id);
+    if (dir > 0 ? huntOffset + items.length < matches : huntOffset) return huntPage(dir, dir < 0).catch(fail);
+    return;
+  }
   if (at >= 0 && items[at + dir] && !((filter || query) && (dirty || saveTask))) {
     return selectTrack(items[at + dir].id);
   }

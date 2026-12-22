@@ -2,11 +2,14 @@
 
 import json
 import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime
-from math import gcd
+from functools import lru_cache
 from uuid import uuid4
 
-from .audio import check_duration, path_for
+from .audio import check_duration, path_for, read_samples
 from .config import ARCH, SHA
 from .dataset import SPLITS, canonical, fingerprint, split_rows
 
@@ -37,26 +40,69 @@ def model_from(path, sha=SHA, device="cpu"):
     return model.requires_grad_(False).eval().to(device)
 
 
-def waveform(path, check=lambda: None):
-    import numpy as np
-    import soundfile as sf
-    import torch
-    from scipy.signal import resample_poly
+@lru_cache(maxsize=16)
+def _resampler(rate, device):
+    from torchaudio.transforms import Resample
 
-    with sf.SoundFile(path) as f:
-        sr = f.samplerate
-        g = gcd(sr, 16000)
-        mono = np.empty(f.frames, dtype="float32")
-        start = 0
-        for block in f.blocks(blocksize=262144, dtype="float32", always_2d=True):
-            check()
-            mono[start : start + len(block)] = block.mean(axis=1)
-            start += len(block)
-    check_duration(start / sr)
+    return Resample(rate, 16000).to(device)
+
+
+def mono(source):
+    """Decode a path or file bytes to a mono tensor at the source rate."""
+    import torch
+
+    samples, rate = read_samples(source)
+    check_duration(len(samples) / rate)
+    return torch.from_numpy(samples.mean(axis=1)), rate
+
+
+def waveform(source, device="cpu"):
+    """Mono 16 kHz signal, resampled on the device that runs MAEST."""
+    wave, rate = source if isinstance(source, tuple) else mono(source)
+    wave = wave.to(device)
+    return wave if rate == 16000 else _resampler(rate, device)(wave)
+
+
+def feature_dir(root, device):
+    # v2: TorchAudio resampling. Never mix with v1 features of the SciPy resampler.
+    return root / "features" / ("post-ln-v2-" + SHA[:16] + "-" + device)
+
+
+def analyzed(root, device):
+    folder = feature_dir(root, device)
+    if not folder.is_dir():
+        return set()
+    with os.scandir(folder) as entries:
+        return {e.name[:-4] for e in entries if e.name.endswith(".npz")}
+
+
+def source_file(root, key):
+    src = path_for(root, key)
+    if not src.is_file():
+        raise ValueError("Аудиофайл не найден. Повторите импорт.")
+    return src
+
+
+def compute_features(model, root, key, device, src, wave, check=lambda: None):
+    import numpy as np
+
+    from ml.native import extract
+
+    logits, x = extract(model, waveform(wave, device), check)
     check()
-    return torch.from_numpy(
-        resample_poly(mono[:start], 16000 // g, sr // g).astype("float32", copy=False)
-    )
+    if path_for(root, key) != src:
+        raise ValueError("Источник изменился во время анализа.")
+    logits, x = logits.cpu(), x.cpu()
+    dest = feature_dir(root, device) / (key + ".npz")
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    tmp = dest.with_suffix(".tmp")
+    try:
+        with tmp.open("wb") as f:
+            np.savez(f, logits=logits.numpy(), x=x.numpy())
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return logits, x
 
 
 def load_features(model, root, key, device, check=lambda: None):
@@ -64,14 +110,8 @@ def load_features(model, root, key, device, check=lambda: None):
     import numpy as np
     import torch
 
-    from ml.native import extract
-
-    src = path_for(root, key)
-    if not src.is_file():
-        raise ValueError("Аудиофайл не найден. Повторите импорт.")
-    cache = root / "features" / ("post-ln-v1-" + SHA[:16] + "-" + device)
-    cache.mkdir(exist_ok=True, parents=True)
-    dest = cache / (key + ".npz")
+    src = source_file(root, key)
+    dest = feature_dir(root, device) / (key + ".npz")
     if dest.is_file():
         with np.load(dest, allow_pickle=False) as z:
             logits, x = z["logits"], z["x"]
@@ -85,19 +125,78 @@ def load_features(model, root, key, device, check=lambda: None):
             ):
                 return torch.from_numpy(logits), torch.from_numpy(x)
         raise ValueError("Повреждён кэш признаков. Удалите файл " + str(dest))
-    logits, x = extract(model, waveform(src, check).to(device), check)
-    check()
-    if path_for(root, key) != src:
-        raise ValueError("Источник изменился во время анализа.")
-    logits, x = logits.cpu(), x.cpu()
-    tmp = dest.with_suffix(".tmp")
-    try:
-        with tmp.open("wb") as f:
-            np.savez(f, logits=logits.numpy(), x=x.numpy())
-        os.replace(tmp, dest)
-    finally:
-        tmp.unlink(missing_ok=True)
-    return logits, x
+    return compute_features(model, root, key, device, src, mono(src), check)
+
+
+def analyze(model, root, keys, device, done, check=lambda: None):
+    """Fill the feature cache. Files are decoded ahead while MAEST runs.
+
+    One thread reads whole files, because parallel reads make a hard disk seek.
+    `done(key, error)` is called for every track, a bad file never stops the rest.
+    """
+    workers = 8 if device == "cuda" else 2
+    pending = iter(keys)
+    window = deque()
+
+    def read(key):
+        src = source_file(root, key)
+        return src, src.read_bytes()
+
+    def decode(job):
+        src, data = job.result()
+        return src, mono(data)
+
+    failures = 0
+    with ExitStack() as pools:
+        reader = pools.enter_context(ThreadPoolExecutor(1))
+        decoder = pools.enter_context(ThreadPoolExecutor(workers))
+        for pool in (reader, decoder):
+            pools.callback(pool.shutdown, cancel_futures=True)
+        while True:
+            while len(window) < workers * 2 and (key := next(pending, None)):
+                window.append((key, decoder.submit(decode, reader.submit(read, key))))
+            if not window:
+                return
+            check()
+            key, job = window.popleft()
+            try:
+                compute_features(model, root, key, device, *job.result(), check)
+            except Exception as error:
+                check()
+                failures += 1
+                done(key, error)
+                if failures == 25:
+                    raise RuntimeError(
+                        f"25 ошибок подряд, анализ остановлен. Последняя: {error}"
+                    ) from error
+            else:
+                failures = 0
+                done(key, None)
+
+
+def cached_model(checkpoint, device):
+    stat = os.stat(checkpoint)
+    identity = (checkpoint, device, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if identity not in _inference_cache:
+        _inference_cache.clear()
+        _inference_cache[identity] = model_from(checkpoint, SHA, device)
+    return _inference_cache[identity]
+
+
+def head_scores(root, run_dir, keys, device):
+    """Yield (key, scores) for the tracks analysed before. Never touches the audio."""
+    import numpy as np
+    import torch
+
+    from ml.head import track_scores
+    from ml.pipeline import load_head
+
+    head, _ = load_head(run_dir, SHA)
+    folder = feature_dir(root, device)
+    with torch.inference_mode():
+        for key in keys:
+            with np.load(folder / (key + ".npz"), allow_pickle=False) as z:
+                yield key, track_scores(head, torch.from_numpy(z["x"])).tolist()
 
 
 def score(root, checkpoint, device, key, run_dir=None, check=lambda: None):
@@ -107,12 +206,7 @@ def score(root, checkpoint, device, key, run_dir=None, check=lambda: None):
     from ml.pipeline import load_head
 
     check()
-    stat = os.stat(checkpoint)
-    identity = (checkpoint, device, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    if identity not in _inference_cache:
-        _inference_cache.clear()
-        _inference_cache[identity] = model_from(checkpoint, SHA, device)
-    model = _inference_cache[identity]
+    model = cached_model(checkpoint, device)
     check()
     logits, x = load_features(model, root, key, device, check)
     check()
@@ -152,8 +246,19 @@ def run(state, root, checkpoint, sha, epochs, progress=lambda s: None, device="c
     work = root / "runs" / ident
     work.mkdir(parents=True)
     (work / "pending").touch()
+    ready = analyzed(root, device)
+    missing = [r["id"] for r in rows if r["id"] not in ready]
+    count = 0
+
+    def done(key, error):
+        nonlocal count
+        if error:
+            raise ValueError(f"«{state['names'][key]}» · {error}") from error
+        count += 1
+        progress(f"Анализ размеченных треков · {count} из {len(missing)}")
+
+    analyze(model, root, missing, device, done)
     for i, r in enumerate(rows, 1):
-        progress(f"Признаки · {i} из {len(rows)}")
         _, x = load_features(model, root, r["id"], device)
         r["features"] = f"{i}.npy"
         np.save(work / r["features"], x.numpy())

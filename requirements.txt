@@ -1,5 +1,6 @@
-# Python 3.12 x64. Windows and Linux CPU build.
---extra-index-url https://download.pytorch.org/whl/cpu
+# Python 3.12 x64. NVIDIA GPU build, also runs on CPU.
+# The portable Windows archive is pinned separately in tools/windows-lock.json.
+--extra-index-url https://download.pytorch.org/whl/cu130
 fastapi==0.141.1
 starlette==1.10.0
 pydantic==2.14.4
@@ -9,6 +10,7 @@ soundfile==0.14.0
 scipy==1.17.0
 scikit-learn==1.8.0
 safetensors==0.8.0
-torch==2.8.0+cpu
-torchaudio==2.8.0+cpu
+torch==2.11.0+cu130
+torchaudio==2.11.0+cu130
 maest-infer==0.2.0
+./libs/wheels/av-19.0.2-1audio-cp312-abi3-win_amd64.whl ; sys_platform == "win32"

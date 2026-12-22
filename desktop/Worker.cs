@@ -37,8 +37,9 @@ namespace HeadLab
 
         public Worker(string root)
         {
-            string python = Path.Combine(root, @"runtime\python.exe");
-            if (!File.Exists(python)) python = Path.Combine(root, @".venv\Scripts\python.exe");
+            // The GPU environment of a source checkout wins over the portable CPU runtime.
+            string python = Path.Combine(root, @".venv\Scripts\python.exe");
+            if (!File.Exists(python)) python = Path.Combine(root, @"runtime\python.exe");
             if (!File.Exists(python) || !File.Exists(Path.Combine(root, "lab.py")))
                 throw new FileNotFoundException("Не найдены Python или lab.py. Распакуйте папку программы целиком.");
             process.StartInfo = new ProcessStartInfo(python, "-X utf8 -B -u lab.py --desktop") {

@@ -13,7 +13,7 @@ function welcome(type) {
     <h2>${genre ? 'Добавьте первый жанр' : 'Добавьте треки для разметки'}</h2>
     <p>${genre ? 'Начните с жанра, который хорошо знаете.' : 'Треки останутся в своих папках. Программа сохранит только ссылки и разметку.'}</p>
     ${genre ? btn('addgenre', 'Создать жанр', 'Plus', 'light') : btn('import', importing ? 'Импорт…' : 'Выбрать файлы', 'FileAudio', 'light')}
-    <div class="sub s13">${genre ? 'Например, Microhouse или Dub Techno' : 'WAV · FLAC · AIFF · MP3 · OGG'}</div>
+    <div class="sub s13">${genre ? 'Например, Microhouse или Dub Techno' : 'WAV · FLAC · AIFF · MP3 · OGG · M4A'}</div>
   </section>`;
 }
 function intro() {
@@ -95,7 +95,7 @@ function training() {
    ${[
      ['Собственные жанры', kinds.length, `${kinds.length}`],
      ['Треки с метками', state()[2] + state()[3], String(state()[2] + state()[3])],
-     ['Разделение групп', readiness?.ready, readiness?.ready ? 'Готово' : 'Проверить'],
+     ['Ответы «Да» и «Нет»', readiness?.ready, readiness?.ready ? 'Хватает' : 'Проверить'],
      ['Веса MAEST-519', installed(), installed() ? 'Файл найден' : 'Не подключены'],
    ]
      .map(
@@ -105,7 +105,7 @@ function training() {
      .join('')}
    <div class="note">${tip(esc(readiness?.message || 'После завершения здесь появятся график ошибки и результаты на тестовой выборке.'))}</div>
    ${!installed() ? `<div class="note">${tip(esc(modelText()))}</div>` : ''}
-   </div><details class="panel more"><summary>Как проходит обучение</summary><p class="sub alt">Для каждого жанра программа учится по ответам «Да» и «Нет». Метки «?» пропускаются. Исходные 519 классов MAEST сохраняются. Для сравнения рассчитывается логистическая регрессия.</p></details>`;
+   </div><details class="panel more"><summary>Как проходит обучение</summary><p class="sub alt">Для каждого жанра программа учится по ответам «Да» и «Нет». Метки «?» пропускаются. Сначала около 30% меток откладывается, чтобы оценить качество. Затем итоговая голова обучается на всех метках. Исходные 519 классов MAEST сохраняются.</p></details>`;
   }
   const labels = run.labels,
     reference = !!(chartMode && run.baseline),
@@ -120,7 +120,7 @@ function training() {
  <div class="spread sample-heading"><h2>Качество по жанрам</h2>${run.baseline ? seg('score', ['Голова', 'Базовый метод'], chartMode) : ''}</div>
  <div class="gridlist results"><table class="tbl metric-table"><thead><tr><th>Жанр</th><th class="kpi">AP</th><th class="kpi">F1</th><th class="kpi">Порог</th><th class="bar-cell">F1 по жанрам</th></tr></thead><tbody>
  ${labels.map((g, i) => `<tr tabindex="0" data-act="focus:${i}" class="${i === focusMetric ? 'current' : ''}"><td title="${esc(g)}">${esc(g)}</td><td class="kpi">${measure(records[i].ap)}</td><td class="kpi">${measure(records[i].f1)}</td><td class="kpi">${measure(reference ? records[i].threshold : run.thresholds[i], 2)}</td><td class="bar-cell">${meter(records[i].f1 || 0)}</td></tr>`).join('')}</tbody></table></div>
- <div class="metric-note">${tip(reference ? 'Базовый метод использует логистическую регрессию на среднем векторе трека. График выше относится к голове.' : 'Пороги подобраны на проверочной выборке. AP и F1 вычислены на тестовой выборке.')}</div>`;
+ <div class="metric-note">${tip(reference ? 'Базовый метод использует логистическую регрессию на среднем векторе трека. График выше относится к голове.' : 'Пороги и метрики рассчитаны на отложенных треках. Итоговая голова обучена на всех метках. Проверьте её на слух в «Кандидатах».')}</div>`;
 }
 function distribution(counts) {
   if (!counts) return '';
@@ -131,7 +131,7 @@ function distribution(counts) {
       kv('Обучение', Number(counts.train)) +
       kv('Проверка', Number(counts.validation)) +
       kv('Тест', Number(counts.test)) +
-      '<hr class="rule"><p class="sub">Треки одной группы остаются в одной выборке.</p>',
+      '<hr class="rule"><p class="sub">Так считается качество. Итоговая голова учится на всех метках.</p>',
   );
 }
 function learnPanel() {
@@ -175,8 +175,8 @@ function learnPanel() {
     content +=
       cfg +
       distribution(readiness?.counts) +
-      `<div class="muted-note">${tip('Для каждого жанра нужны ответы «Да» и «Нет» в каждой из трёх выборок.')}</div>`;
-  const blocked = !installed() || !readiness?.ready || job.status === 'running' || analyzing;
+      `<div class="muted-note">${tip('Для каждого жанра нужны минимум три ответа «Да» и три «Нет».')}</div>`;
+  const blocked = !installed() || !readiness?.ready || job.status === 'running' || library.status === 'running' || analyzing;
   const launch = btn(
     'prepare',
     job.status === 'running' ? 'Обучение идёт' : run ? 'Новый запуск' : 'Обучить голову',
@@ -188,7 +188,7 @@ function learnPanel() {
     run && !run.imported ? ['Параметры', 'Метрики', 'Файлы'] : [],
     content,
     launch +
-      `<div class="hint">${run ? `<button class="link" data-act="analyze">Проверить на треке</button> · ` : ''}<button class="link" data-act="refresh">Проверить готовность</button></div>`,
+      `<div class="hint">${run ? `<button class="link" data-act="hunt">Искать кандидатов</button> · ` : ''}<button class="link" data-act="refresh">Проверить готовность</button></div>`,
   );
 }
 function analyze() {
@@ -253,7 +253,7 @@ function comparePanel() {
       (result ? btn('downloadScores', 'Скачать все оценки', 'Download', 'full') : ''),
     btn('infer', analyzing ? 'Выполняется анализ…' : 'Распознать жанры', 'ScanSearch', 'light full').replace(
       '<button ',
-      `<button ${!installed() || analyzing || chosen().missing || tooShort(chosen()) || job.status === 'running' ? 'disabled' : ''} `,
+      `<button ${!installed() || analyzing || chosen().missing || tooShort(chosen()) || job.status === 'running' || library.status === 'running' ? 'disabled' : ''} `,
     ) + `<div class="hint"><button class="link" data-act="refresh">Обновить состояние</button></div>`,
   );
 }

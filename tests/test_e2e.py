@@ -29,7 +29,7 @@ def test_training_export_roundtrip(tmp_path):
             rows.append(
                 {
                     "split": split,
-                    "group": f"{split}-{i}",
+                    "id": f"{split}-{i}",
                     "features": name,
                     "targets": y,
                 }

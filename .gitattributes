@@ -1,0 +1,2 @@
+# Third-party builds are verified by checksum.
+libs/** -text
